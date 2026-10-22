@@ -6,6 +6,7 @@ import { flattenValidationErrors } from "next-safe-action";
 import { db } from "@/db";
 import { department, accountCode, position } from "@/db/schema";
 import { actionClient } from "@/lib/safe-action";
+import { AUTH_PERMISSIONS } from "@/lib/auth/permissions";
 import {
   deleteDepartmentSchema,
   insertDepartmentSchema,
@@ -23,7 +24,7 @@ import { requireAdminActor } from "@/lib/admin";
 
 // 🔹 Create Department
 export const saveDepartmentAction = actionClient
-  .metadata({ actionName: "saveDepartmentAction" })
+  .metadata({ actionName: "saveDepartmentAction", permission: AUTH_PERMISSIONS.CONSTANTS_MANAGE })
   .schema(insertDepartmentSchema, {
     handleValidationErrorsShape: async (ve) =>
       flattenValidationErrors(ve).fieldErrors,
@@ -55,7 +56,7 @@ export const saveDepartmentAction = actionClient
   );
 // 🔹 Update Department
 export const updateDepartmentAction = actionClient
-  .metadata({ actionName: "updateDepartmentAction" })
+  .metadata({ actionName: "updateDepartmentAction", permission: AUTH_PERMISSIONS.CONSTANTS_MANAGE })
   .schema(insertDepartmentSchema, {
     handleValidationErrorsShape: async (ve) =>
       flattenValidationErrors(ve).fieldErrors,
@@ -92,7 +93,7 @@ export const updateDepartmentAction = actionClient
   );
 // 🔹 Delete Department
 export const deleteDepartmentAction = actionClient
-  .metadata({ actionName: "deleteDepartmentAction" })
+  .metadata({ actionName: "deleteDepartmentAction", permission: AUTH_PERMISSIONS.CONSTANTS_MANAGE })
   .schema(deleteDepartmentSchema)
   .action(async ({ parsedInput }) => {
     await requireAdminActor();
@@ -211,7 +212,7 @@ export const deleteAccountCodeAction = actionClient
 
   // 🔹 Create Position
 export const savePositionAction = actionClient
-.metadata({ actionName: "savePositiontAction" })
+.metadata({ actionName: "savePositiontAction", permission: AUTH_PERMISSIONS.CONSTANTS_MANAGE })
 .schema(insertPositionSchema, {
   handleValidationErrorsShape: async (ve) =>
     flattenValidationErrors(ve).fieldErrors,
@@ -242,7 +243,7 @@ export const savePositionAction = actionClient
 );
 // 🔹 Update Position
 export const updatePositionAction = actionClient
-.metadata({ actionName: "updatePositionAction" })
+.metadata({ actionName: "updatePositionAction", permission: AUTH_PERMISSIONS.CONSTANTS_MANAGE })
 .schema(insertPositionSchema, {
   handleValidationErrorsShape: async (ve) =>
     flattenValidationErrors(ve).fieldErrors,
@@ -279,7 +280,7 @@ export const updatePositionAction = actionClient
 
 // 🔹 Delete Position
 export const deletePositionAction = actionClient
-.metadata({ actionName: "deletePositionAction" })
+.metadata({ actionName: "deletePositionAction", permission: AUTH_PERMISSIONS.CONSTANTS_MANAGE })
 .schema(deletePositionSchema)
 .action(async ({ parsedInput }) => {
   await requireAdminActor();

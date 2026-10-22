@@ -1,6 +1,6 @@
 import nodemailer from "nodemailer";
 import type { Transporter } from "nodemailer";
-import { authConfig, getMailConfig } from "@/lib/auth/config";
+import { getMailConfig } from "@/lib/auth/config";
 
 type MailArgs = {
   to: string;
@@ -65,34 +65,6 @@ async function sendMail(args: MailArgs) {
     resetTransporterCache();
     throw new Error(`SMTP send failed: ${getErrorMessage(error)}`);
   }
-}
-
-export async function sendOtpEmail(args: { email: string; otp: string }) {
-  const minutes = authConfig.otpTtlMinutes;
-
-  await sendMail({
-    to: args.email,
-    subject: "Your Integra one-time password",
-    text: [
-      "Mahalo,",
-      "",
-      `Your Integra one-time password is ${args.otp}.`,
-      `It expires in ${minutes} minutes.`,
-      "",
-      "If you did not request this code, you can ignore this email.",
-    ].join("\n"),
-    html: `
-      <div style="font-family: Arial, sans-serif; color: #0f172a; line-height: 1.6;">
-        <p>Mahalo,</p>
-        <p>Your Integra one-time password is:</p>
-        <p style="font-size: 28px; font-weight: 700; letter-spacing: 0.3rem; margin: 16px 0;">
-          ${args.otp}
-        </p>
-        <p>It expires in ${minutes} minutes.</p>
-        <p style="color: #475569;">If you did not request this code, you can ignore this email.</p>
-      </div>
-    `,
-  });
 }
 
 export async function sendAdminInviteEmail(args: {

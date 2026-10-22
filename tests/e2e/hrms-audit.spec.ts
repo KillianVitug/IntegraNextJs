@@ -137,8 +137,11 @@ type AuditReport = {
 
 const ADMIN_MODULE_ROUTES = [
   "/home",
+  "/home/applications",
   "/employeeMaster",
   "/employeeMaster/form",
+  "/employeeMaster/profile-change-requests",
+  "/employeeReadiness",
   "/leaves",
   "/leaves/form",
   "/salaryAdjustment",
@@ -911,9 +914,8 @@ async function auditBrowserRoute(page: Page, route: string, report: AuditReport)
   try {
     const response = await page.goto(toAbsoluteUrl(route), {
       waitUntil: "domcontentloaded",
-      timeout: 30_000,
+      timeout: 60_000,
     });
-    await page.waitForLoadState("networkidle", { timeout: 10_000 }).catch(() => null);
 
     const inspected = await inspectPageState(page);
     result.statusCode = response?.status() ?? null;

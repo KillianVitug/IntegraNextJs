@@ -1,8 +1,7 @@
-import { and, eq, isNull, sql } from "drizzle-orm";
-import { db, type DbClient, type DbTransaction } from "../../db";
+import { and, eq, inArray, isNull, sql } from "drizzle-orm";
+import { db, type DbClient } from "../../db";
 import {
   authAccounts,
-  authEmailOtps,
   authPasswordSetupTokens,
   authSessions,
   employees,
@@ -12,19 +11,7 @@ import {
 import { generateEmployeeNoTx } from "../../utils/generateEmployeeNo";
 import { ADMIN_EMPLOYEE_TYPE } from "@/utils/employeeCode";
 import { hashPassword, normalizeEmail } from "./crypto";
-import { setAccountGroupsTx, setManagerDepartmentsTx } from "./group-sync";
-import { AUTH_GROUP_KEYS, getDefaultGroupForConfidentialityLevel, type AuthGroupKey } from "./permissions";
-import {
-  acquireAccountLifecycleLockTx,
-  assertNotRemovingLastSystemAdminTx,
-  countActiveEffectiveAccountsInGroupsTx,
-} from "./lifecycle";
-
-// TEMP_DISABLED_NO_DOMAIN:
-// import {
-//   createOnboardingOtpRecordTx,
-//   deliverOnboardingOtpEmail,
-// } from "./onboarding";
+import { assignDefaultAccountGroupTx } from "./group-sync";
 
 export type BootstrapAdminLevel = "Managerial" | "Supervisory";
 
@@ -38,7 +25,7 @@ type ExistingEmployeeRecord = {
   accountId: string | null;
 };
 
-type BootstrapAccountStatus = "PendingSetup" | "Active" | "Locked" | "Disabled";
+type BootstrapAccountStatus = "Active";
 type BootstrapSource = "promoted-existing" | "created-new";
 
 export type BootstrapFirstAdminArgs = {
@@ -57,16 +44,16 @@ export type BootstrapFirstAdminResult = {
   confidentialityLevel: BootstrapAdminLevel;
 };
 
-async function findAuthAccountByEmail(email: string, database: DbClient) {
-  return database.query.authAccounts.findFirst({
+async function findAuthAccountByEmail(email: string) {
+  return db.query.authAccounts.findFirst({
     where: eq(authAccounts.email, normalizeEmail(email)),
   });
 }
 
-async function findEmployeeClaimByEmail(email: string, database: DbClient): Promise<ExistingEmployeeRecord | null> {
+async function findEmployeeByEmail(email: string): Promise<ExistingEmployeeRecord | null> {
   const normalizedEmail = normalizeEmail(email);
 
-  const [record] = await database
+  const [record] = await db
     .select({
       employeeId: employees.id,
       employeeNo: employees.employeeNo,
@@ -95,6 +82,28 @@ async function findEmployeeClaimByEmail(email: string, database: DbClient): Prom
   return record ?? null;
 }
 
+async function countActiveAdmins() {
+  const [record] = await db
+    .select({
+      count: sql<number>`count(*)::int`,
+    })
+    .from(authAccounts)
+    .innerJoin(employees, eq(authAccounts.employeeId, employees.id))
+    .innerJoin(employeesGeneralInfo, eq(employees.id, employeesGeneralInfo.employeeId))
+    .where(
+      and(
+        eq(authAccounts.status, "Active"),
+        isNull(employees.deletedAt),
+        inArray(employeesGeneralInfo.confidentialityLevel, [
+          "Supervisory",
+          "Managerial",
+        ]),
+      ),
+    );
+
+  return Number(record?.count ?? 0);
+}
+
 async function revokeAccountSessionsTx(tx: DbClient, accountId: string, now = new Date()) {
   await tx
     .update(authSessions)
@@ -104,7 +113,6 @@ async function revokeAccountSessionsTx(tx: DbClient, accountId: string, now = ne
 
 async function revokeAccountArtifactsTx(tx: DbClient, accountId: string, now = new Date()) {
   await revokeAccountSessionsTx(tx, accountId, now);
-  await tx.delete(authEmailOtps).where(eq(authEmailOtps.accountId, accountId));
   await tx.delete(authPasswordSetupTokens).where(eq(authPasswordSetupTokens.accountId, accountId));
 }
 
@@ -138,52 +146,37 @@ export type UpsertAdminAccountWithTemporaryPasswordArgs = {
   firstName?: string;
   lastName?: string;
   tempPassword: string;
-  groupKey?: AuthGroupKey;
-  departmentIds?: number[];
 };
 
 export async function upsertAdminAccountWithTemporaryPassword(
   args: UpsertAdminAccountWithTemporaryPasswordArgs,
-  transaction?: DbTransaction,
 ): Promise<BootstrapFirstAdminResult> {
   const normalizedEmail = normalizeEmail(args.email);
   const confidentialityLevel = args.level ?? "Managerial";
   const tempPassword = normalizeRequiredTempPassword(args.tempPassword);
   const passwordHash = await hashPassword(tempPassword);
 
-  const groupKey = args.groupKey ?? getDefaultGroupForConfidentialityLevel(confidentialityLevel)!;
-  const run = async (tx: DbTransaction): Promise<BootstrapFirstAdminResult> => {
-    await acquireAccountLifecycleLockTx(tx);
-    const existingEmployee = await findEmployeeClaimByEmail(normalizedEmail, tx);
-    const accountByEmail = await findAuthAccountByEmail(normalizedEmail, tx);
+  const existingEmployee = await findEmployeeByEmail(normalizedEmail);
+  const accountByEmail = await findAuthAccountByEmail(normalizedEmail);
 
-    if (
-      existingEmployee &&
-      accountByEmail &&
-      accountByEmail.employeeId !== existingEmployee.employeeId
-    ) {
-      throw new Error("That email is already linked to a different auth account.");
-    }
+  if (
+    existingEmployee &&
+    accountByEmail &&
+    accountByEmail.employeeId !== existingEmployee.employeeId
+  ) {
+    throw new Error("That email is already linked to a different auth account.");
+  }
 
-    if (!existingEmployee && accountByEmail) {
-      throw new Error(
-        "That email is already linked to an auth account without a matching employee profile.",
-      );
-    }
+  if (!existingEmployee && accountByEmail) {
+    throw new Error(
+      "That email is already linked to an auth account without a matching employee profile.",
+    );
+  }
 
+  return db.transaction(async (tx) => {
     const now = new Date();
 
     if (existingEmployee) {
-      const existingAccount = existingEmployee.accountId
-        ? await tx.query.authAccounts.findFirst({
-            where: eq(authAccounts.id, existingEmployee.accountId),
-          })
-        : null;
-      if (existingAccount) {
-        await assertNotRemovingLastSystemAdminTx({
-          tx, accountId: existingAccount.id, nextGroupKey: groupKey,
-        });
-      }
       await tx
         .insert(employeesGeneralInfo)
         .values({
@@ -210,12 +203,19 @@ export async function upsertAdminAccountWithTemporaryPassword(
           },
         });
 
+      const existingAccount = existingEmployee.accountId
+        ? await tx.query.authAccounts.findFirst({
+            where: eq(authAccounts.id, existingEmployee.accountId),
+          })
+        : null;
+
       if (existingAccount) {
         await tx
           .update(authAccounts)
           .set({
             email: normalizedEmail,
             passwordHash,
+            status: "Active",
             mustSetPassword: true,
             lastLoginAt: null,
             updatedAt: now,
@@ -223,8 +223,7 @@ export async function upsertAdminAccountWithTemporaryPassword(
           .where(eq(authAccounts.id, existingAccount.id));
 
         await revokeAccountArtifactsTx(tx, existingAccount.id, now);
-        await setAccountGroupsTx(tx, existingAccount.id, [groupKey]);
-        await setManagerDepartmentsTx(tx, existingAccount.id, args.departmentIds ?? []);
+        await assignDefaultAccountGroupTx(tx, existingAccount.id, confidentialityLevel);
       } else {
         const [createdAccount] = await tx
           .insert(authAccounts)
@@ -237,18 +236,14 @@ export async function upsertAdminAccountWithTemporaryPassword(
           })
           .returning({ id: authAccounts.id });
 
-        await setAccountGroupsTx(tx, createdAccount.id, [groupKey]);
-        await setManagerDepartmentsTx(tx, createdAccount.id, args.departmentIds ?? []);
+        await assignDefaultAccountGroupTx(tx, createdAccount.id, confidentialityLevel);
       }
-
-      // TEMP_DISABLED_NO_DOMAIN:
-      // const otpRecord = await createOnboardingOtpRecordTx(tx, accountId);
 
       return {
         source: "promoted-existing" as const,
         email: normalizedEmail,
         employeeId: existingEmployee.employeeId,
-        accountStatus: existingAccount?.status ?? "Active",
+        accountStatus: "Active" as const,
         confidentialityLevel,
       };
     }
@@ -288,11 +283,7 @@ export async function upsertAdminAccountWithTemporaryPassword(
       })
       .returning({ id: authAccounts.id });
 
-    await setAccountGroupsTx(tx, createdAccount.id, [groupKey]);
-    await setManagerDepartmentsTx(tx, createdAccount.id, args.departmentIds ?? []);
-
-    // TEMP_DISABLED_NO_DOMAIN:
-    // const otpRecord = await createOnboardingOtpRecordTx(tx, createdAccount.id);
+    await assignDefaultAccountGroupTx(tx, createdAccount.id, confidentialityLevel);
 
     return {
       source: "created-new" as const,
@@ -301,20 +292,19 @@ export async function upsertAdminAccountWithTemporaryPassword(
       accountStatus: "Active" as const,
       confidentialityLevel,
     };
-  };
-  return transaction ? run(transaction) : db.transaction(run);
+  });
 }
 
 export async function bootstrapFirstAdmin(
   args: BootstrapFirstAdminArgs,
 ): Promise<BootstrapFirstAdminResult> {
-  return db.transaction(async (tx) => {
-    await acquireAccountLifecycleLockTx(tx);
-    if (await countActiveEffectiveAccountsInGroupsTx(tx, [AUTH_GROUP_KEYS.SYSTEM_ADMIN, AUTH_GROUP_KEYS.HR_ADMIN]) > 0) {
-      throw new Error(
-        "An active admin already exists. Use /access-management to create later admin accounts.",
-      );
-    }
-    return upsertAdminAccountWithTemporaryPassword(args, tx);
-  });
+  const activeAdminCount = await countActiveAdmins();
+
+  if (activeAdminCount > 0) {
+    throw new Error(
+      "An active admin already exists. Use /access-management to create later admin accounts.",
+    );
+  }
+
+  return upsertAdminAccountWithTemporaryPassword(args);
 }

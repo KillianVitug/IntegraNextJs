@@ -5,13 +5,17 @@ loadEnv({ path: ".env.local" });
 
 const baseURL = process.env.PLAYWRIGHT_BASE_URL ?? "http://localhost:3000";
 const shouldStartWebServer = process.env.PLAYWRIGHT_SKIP_WEB_SERVER !== "true";
+const webServerCommand =
+  process.env.PLAYWRIGHT_WEB_SERVER_COMMAND ?? "npm run start";
 
 export default defineConfig({
   testDir: "./tests/e2e",
   fullyParallel: false,
   forbidOnly: Boolean(process.env.CI),
   retries: process.env.CI ? 1 : 0,
-  timeout: 240_000,
+  // The HRMS audit traverses the complete admin surface and then performs
+  // payroll and employee-portal simulations in both browser projects.
+  timeout: 900_000,
   expect: {
     timeout: 15_000,
   },
@@ -38,7 +42,7 @@ export default defineConfig({
   ],
   webServer: shouldStartWebServer
     ? {
-        command: "npm run dev",
+        command: webServerCommand,
         url: baseURL,
         reuseExistingServer: true,
         timeout: 120_000,

@@ -8,6 +8,8 @@ import {
 } from "@/lib/queries/fetchLookupData";
 import ProfileHeaderSection from "./ProfileHeaderSection";
 import ProfileTabSection from "./ProfileTabSection";
+import Link from "next/link";
+import { Button } from "@/components/ui/button";
 
 export const metadata = {
   title: "Employee Profile",
@@ -42,6 +44,11 @@ export default async function EmployeeProfilePage() {
 
   return (
     <div className="p-6">
+      <div className="mb-4 flex justify-end">
+        <Button asChild variant="outline">
+          <Link href="/employeeProfile/requests">Request a profile change</Link>
+        </Button>
+      </div>
       <ProfileHeaderSection employee={employee} />
       <div className="flex-grow overflow-auto">
         <ProfileTabSection

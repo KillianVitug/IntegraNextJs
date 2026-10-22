@@ -11,8 +11,18 @@ import {
   employeesSalary,
   employeesTimekeeping,
 } from "@/db/schema";
-import { requireAdmin, syncLinkedAccountEmailTx } from "@/lib/auth/server";
-import { acquireAccountLifecycleLockTx, assertAccountAdminTx, assertEmployeeConfidentialityChangeTx } from "@/lib/auth/lifecycle";
+import {
+  requirePermission,
+  revokePendingEmployeeSetupTx,
+  syncLinkedAccountEmailTx,
+} from "@/lib/auth/server";
+import {
+  acquireAccountLifecycleLockTx,
+  assertAccountAdminTx,
+  assertEmployeeConfidentialityChangeTx,
+} from "@/lib/auth/lifecycle";
+import { AUTH_PERMISSIONS } from "@/lib/auth/permissions";
+import { recordAdminAuditEvent } from "@/lib/admin";
 import { actionClient } from "@/lib/safe-action";
 import { SaveEmployeeResult } from "@/types/employeeResults";
 import {
@@ -30,7 +40,10 @@ import {
 import { normalizeSalaryForDb } from "@/lib/payroll/salaryNormalization";
 import { markEmployeePayrollRunsStale } from "@/lib/payroll/staleRuns";
 import { lockAttendancePayrollInput } from "@/lib/payroll/attendanceSourceGuard";
-import { assertProfileScheduleUnchanged, ProfileScheduleChangeError } from "@/lib/scheduling/profile-schedule-guard";
+import {
+  assertProfileScheduleUnchanged,
+  ProfileScheduleChangeError,
+} from "@/lib/scheduling/profile-schedule-guard";
 
 type EmployeeOwnedTable =
   | typeof employeesGeneralInfo
@@ -152,13 +165,16 @@ function hasSalaryImpactChange(
 }
 
 export const saveEmployeeAction = actionClient
-  .metadata({ actionName: "saveEmployeeAction" })
+  .metadata({
+    actionName: "saveEmployeeAction",
+    permission: AUTH_PERMISSIONS.EMPLOYEE_MANAGE,
+  })
   .schema(insertEmployeeSchema, {
     handleValidationErrorsShape: async (ve) =>
       flattenValidationErrors(ve).fieldErrors,
   })
   .action(async ({ parsedInput }): Promise<SaveEmployeeResult> => {
-    const auth = await requireAdmin();
+    const auth = await requirePermission(AUTH_PERMISSIONS.EMPLOYEE_MANAGE);
     const canChooseEmployeeType = isManagerialConfidentialityLevel(
       auth.confidentialityLevel,
     );
@@ -292,7 +308,11 @@ export const saveEmployeeAction = actionClient
           hasSalaryImpactChange(existingSalary, normalizedSalaryForSave);
 
         if (generalInfo?.confidentialityLevel !== undefined) {
-          await assertEmployeeConfidentialityChangeTx(tx, employeeId, generalInfo.confidentialityLevel);
+          await assertEmployeeConfidentialityChangeTx(
+            tx,
+            employeeId,
+            generalInfo.confidentialityLevel,
+          );
         }
         await upsert(
           employeesGeneralInfo,
@@ -321,6 +341,7 @@ export const saveEmployeeAction = actionClient
           employeeId,
           normalizedOtherReferences?.email ?? null,
         );
+        await revokePendingEmployeeSetupTx(tx, employeeId);
 
         if (salaryChanged) {
           await markEmployeePayrollRunsStale({
@@ -330,6 +351,26 @@ export const saveEmployeeAction = actionClient
             notes: "Marked stale because employee salary setup changed.",
           });
         }
+
+        await recordAdminAuditEvent({
+          actorUserId: auth.accountId,
+          entityType: "employee",
+          entityId: employeeId,
+          subjectEmployeeId: employeeId,
+          action: isEditingExistingEmployee
+            ? "employee.master_updated"
+            : "employee.created",
+          afterSnapshot: {
+            employeeNo: attemptedEmployeeNo,
+            employeeType: attemptedEmployeeType,
+            firstName,
+            lastName,
+            middleName: middleName ?? null,
+            employmentStatus: generalInfo?.employmentStatus ?? null,
+            departmentId: generalInfo?.departmentId ?? null,
+          },
+          database: tx,
+        });
 
         revalidatePath("/employeeMaster");
         revalidatePath("/payroll");

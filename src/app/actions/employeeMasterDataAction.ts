@@ -9,13 +9,12 @@ import { employees } from "@/db/schema";
 import { actionClient } from "@/lib/safe-action";
 import { recordAdminAuditEvent, requireAdminActor } from "@/lib/admin";
 import { DELETE_EMPLOYEE_MASTER_DATA_CONFIRMATION } from "@/constants/employeeMasterData";
-import { requireAdmin } from "@/lib/auth/server";
-import { acquireAccountLifecycleLockTx, assertAccountAdminTx, countActiveEffectiveSystemAdminsTx } from "@/lib/auth/lifecycle";
+import { AUTH_PERMISSIONS } from "@/lib/auth/permissions";
 
 const employeeMasterDataPath = "/constants/dataMenu/employeeMasterData";
 
 export async function getEmployeeMasterDataSummary() {
-  await requireAdminActor();
+  await requireAdminActor(AUTH_PERMISSIONS.EMPLOYEE_MANAGE);
 
   const [countRow] = await db
     .select({ count: sql<number>`count(*)` })
@@ -28,33 +27,29 @@ export async function getEmployeeMasterDataSummary() {
 }
 
 export const deleteAllRegularEmployeesAction = actionClient
-  .metadata({ actionName: "deleteAllRegularEmployees" })
+  .metadata({
+    actionName: "deleteAllRegularEmployees",
+    permission: AUTH_PERMISSIONS.ACCESS_MANAGE,
+  })
   .schema(
     z.object({
       confirmation: z.literal(DELETE_EMPLOYEE_MASTER_DATA_CONFIRMATION),
     })
   )
   .action(async () => {
-    const actor = await requireAdmin();
+    const actor = await requireAdminActor(AUTH_PERMISSIONS.ACCESS_MANAGE);
     let deletedCount = 0;
 
     await db.transaction(async (tx) => {
-      await acquireAccountLifecycleLockTx(tx);
-      await assertAccountAdminTx(tx, actor);
-      const previousAdminCount = await countActiveEffectiveSystemAdminsTx(tx);
-      if (previousAdminCount > 0 && await countActiveEffectiveSystemAdminsTx(tx, "ADMIN") === 0) {
-        throw new Error("At least one active System Admin account is required.");
-      }
       const deletedRows = await tx
         .delete(employees)
         .where(eq(employees.employeeType, "EMP"))
         .returning({ id: employees.id });
 
-
       deletedCount = deletedRows.length;
 
       await recordAdminAuditEvent({
-        actorUserId: actor.accountId,
+        actorUserId: actor.userId,
         entityType: "employee_master_data",
         entityId: "EMP",
         action: "employee_master_data.delete_all_regular_employees",

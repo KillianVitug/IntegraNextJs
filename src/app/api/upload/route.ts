@@ -1,24 +1,46 @@
-import { File } from "node:buffer";
-import { documentForm, documentRequest } from "@/lib/employee-documents/http";
-import { DocumentError, MAX_DOCUMENT_BYTES } from "@/lib/employee-documents/model";
-import { saveUpload } from "@/lib/employee-documents/service";
-export const runtime = "nodejs";
-export async function POST(request: Request) {
-  return documentRequest(request, async actor => {
-    const form = await documentForm(request);
-    const file = form.get("file");
-    if (!(file instanceof File) || !file.size) throw new DocumentError(400, "Select a non-empty file to upload.");
-    if (file.size > MAX_DOCUMENT_BYTES) throw new DocumentError(413, "Maximum file size is 3 MiB.");
-    const field = (name: string) => {
-      const value = form.get(name);
-      if (value !== null && typeof value !== "string") throw new DocumentError(400, "Invalid upload fields.");
-      return value;
-    };
-    const saved = await saveUpload(actor, {
-      id: field("id") ?? "", groupId: field("groupId") ?? "", fileName: field("fileName") || file.name,
-      description: field("description"), remarks: field("remarks"),
-      bytes: Buffer.from(await file.arrayBuffer()), originalName: file.name,
+import { randomUUID } from "crypto";
+import { mkdir, writeFile } from "fs/promises";
+import path from "path";
+import { AUTH_PERMISSIONS } from "@/lib/auth/permissions";
+import { authorizeApi, privateJson } from "@/lib/auth/http";
+
+const MAX_UPLOAD_BYTES = 20 * 1024 * 1024;
+
+export async function POST(req: Request) {
+  try {
+    const authorization = await authorizeApi([AUTH_PERMISSIONS.FILES_MANAGE]);
+    if (authorization.error) return authorization.error;
+
+    const formData = await req.formData();
+    const file = formData.get("file");
+    if (!(file instanceof File) || file.size === 0) {
+      return privateJson({ error: "No file uploaded." }, { status: 400 });
+    }
+    if (file.size > MAX_UPLOAD_BYTES) {
+      return privateJson(
+        { error: "File exceeds the 20 MB limit." },
+        { status: 413 },
+      );
+    }
+
+    const bytes = await file.arrayBuffer();
+    const uploadDir = path.join(process.cwd(), "public", "uploads");
+    await mkdir(uploadDir, { recursive: true });
+
+    const extension = path.extname(path.basename(file.name)).slice(0, 20);
+    const serverFileName = `${randomUUID()}${extension}`;
+    await writeFile(path.join(uploadDir, serverFileName), Buffer.from(bytes));
+
+    return privateJson({
+      success: true,
+      filePath: `/uploads/${serverFileName}`,
+      originalName: path.basename(file.name),
+      size: file.size,
+      extension: extension.replace(/^\./, ""),
+      mime: file.type,
     });
-    return Response.json({ success: true, id: saved.id, filePath: saved.filePath, originalName: file.name, size: saved.fileSize, extension: saved.fileExtension, mime: saved.mimeType });
-  });
+  } catch (error) {
+    console.error("UPLOAD ERROR:", error);
+    return privateJson({ error: "Upload failed." }, { status: 500 });
+  }
 }

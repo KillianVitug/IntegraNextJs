@@ -1,7 +1,9 @@
-import { NextResponse } from "next/server";
 import { fetchDepartments } from "@/lib/queries/fetchLookupData";
+import { authorizeApi, privateJson } from "@/lib/auth/http";
 
 export async function GET() {
+  const authorization = await authorizeApi();
+  if (authorization.error) return authorization.error;
   const departments = await fetchDepartments();
-  return NextResponse.json(departments, { headers: { "Cache-Control": "public, s-maxage=3600, stale-while-revalidate=86400" } });
+  return privateJson(departments);
 }

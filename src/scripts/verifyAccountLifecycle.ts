@@ -8,7 +8,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { NeonPreparedQuery } from "drizzle-orm/neon-serverless/session";
 import { eq, inArray, sql } from "drizzle-orm";
 import {
-  adminAuditEvents, authAccountPermissionGroups, authAccounts, authEmailOtps,
+  adminAuditEvents, authAccountPermissionGroups, authAccounts,
   authManagerDepartments, authPasswordSetupTokens, authPermissionGroups, authSessions,
   authTemporaryPasswordReveals, department, employeeFiles, employeeFolders,
   employees, employeesGeneralInfo, employeesOtherReferences,
@@ -124,7 +124,6 @@ async function main() {
     scopes: await db.select().from(authManagerDepartments).where(eq(authManagerDepartments.accountId, fixture.accountId)).orderBy(authManagerDepartments.id),
     sessions: await db.select().from(authSessions).where(eq(authSessions.accountId, fixture.accountId)).orderBy(authSessions.id),
     tokens: await db.select().from(authPasswordSetupTokens).where(eq(authPasswordSetupTokens.accountId, fixture.accountId)).orderBy(authPasswordSetupTokens.id),
-    otps: await db.select().from(authEmailOtps).where(eq(authEmailOtps.accountId, fixture.accountId)).orderBy(authEmailOtps.id),
     reveals: await db.select().from(authTemporaryPasswordReveals).where(eq(authTemporaryPasswordReveals.accountId, fixture.accountId)).orderBy(authTemporaryPasswordReveals.id),
   });
   const as = <T>(fixture: Fixture | null, operation: () => Promise<T>, lane = "default") => request.run({ lane, token: fixture?.token ?? null }, operation);
@@ -142,7 +141,6 @@ async function main() {
   }
   async function artifacts(target: Fixture) {
     const raw = randomUUID();
-    await db.insert(authEmailOtps).values({ accountId: target.accountId, purpose: "Onboarding", otpHash: digest(randomUUID()), expiresAt: new Date(Date.now() + 600_000) });
     await db.insert(authPasswordSetupTokens).values({ accountId: target.accountId, tokenHash: digest(raw), expiresAt: new Date(Date.now() + 600_000) });
     await db.insert(authTemporaryPasswordReveals).values({ accountId: target.accountId, purpose: "admin_reset", encryptedPassword: "fictional", iv: "fictional", authTag: "fictional", expiresAt: new Date(Date.now() + 600_000) });
     return raw;
@@ -150,7 +148,7 @@ async function main() {
   async function assertRevoked(target: Fixture) {
     const saved = await state(target);
     assert.ok(saved.sessions.every(session => session.revokedAt));
-    assert.equal(saved.tokens.length, 0); assert.equal(saved.otps.length, 0);
+    assert.equal(saved.tokens.length, 0);
     assert.equal(await as(target, () => server.getCurrentAuthContext()), null);
   }
   async function waitForLifecycleLock() {
@@ -162,7 +160,7 @@ async function main() {
     }
     throw new Error("No competing lifecycle command observed waiting on PostgreSQL advisory lock");
   }
-  const reset = (actor: Fixture, target: Fixture, lane = "reset") => as(actor, () => actions.resetAccountPasswordAction(form({ accountId: target.accountId, tempPassword: password + "Reset", confirmTempPassword: password + "Reset" })), lane);
+  const reset = (actor: Fixture, target: Fixture, lane = "reset") => as(actor, () => actions.resetAccountPasswordAction(initial, form({ accountId: target.accountId })), lane);
   const status = (actor: Fixture, target: Fixture, nextStatus: "Active" | "Disabled" | "Locked", lane = "status") => as(actor, () => actions.updateAccountStatusAction(form({ accountId: target.accountId, status: nextStatus })), lane);
   async function setup(target: Fixture, token: string, lane = "setup", nextPassword = password + "Permanent") {
     try { return await as(null, () => actions.setPasswordAction(initial, form({ email: target.email, setupToken: token, password: nextPassword, confirmPassword: nextPassword })), lane); }
@@ -188,11 +186,14 @@ async function main() {
     for (const originalStatus of ["Active", "PendingSetup", "Locked", "Disabled"] as const) {
       const target = await fixture("EMPLOYEE", originalStatus);
       const raw = await artifacts(target);
-      await reset(admin, target);
+      const resetResult = await reset(admin, target);
       const saved = await account(target);
       assert.equal(saved.status, originalStatus, "Password reset cannot change account eligibility");
       assert.equal(saved.mustSetPassword, true);
-      assert.ok(await verifyPassword(password + "Reset", saved.passwordHash!));
+      assert.equal(resetResult.status, "success");
+      const generatedPassword = resetResult.temporaryPasswordReveal?.password;
+      assert.ok(generatedPassword);
+      assert.ok(await verifyPassword(generatedPassword, saved.passwordHash!));
       await assertRevoked(target);
       assert.equal((await setup(target, raw)).status, "error");
       pass(`reset-preserves-${originalStatus.toLowerCase()}-and-revokes-artifacts`);
@@ -212,7 +213,7 @@ async function main() {
       const saved = await state(target);
       assert.equal(saved.account.status, "Active"); assert.equal(saved.account.mustSetPassword, false);
       assert.ok(await verifyPassword(password + "Permanent", saved.account.passwordHash!));
-      assert.equal(saved.tokens.length, 0); assert.equal(saved.otps.length, 0);
+      assert.equal(saved.tokens.length, 0);
       assert.equal(saved.sessions.filter(row => !row.revokedAt).length, 1);
       assert.equal((await setup(target, raw)).status, "error");
       assert.deepEqual(await state(target), saved, "Used token retry cannot change password or add another session");

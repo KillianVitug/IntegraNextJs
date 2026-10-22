@@ -42,8 +42,8 @@ export default async function Home({
             </div>
             <div className="grid gap-2 text-xs leading-5 text-white/80 sm:grid-cols-2 sm:text-sm">
               <div className="rounded-md border border-white/15 bg-black/20 p-3 sm:p-4">
-                Employee accounts are claimed only from existing Rank and File
-                records.
+                Rank-and-File login access is provisioned from existing employee
+                records by authorized HR staff.
               </div>
               <div className="rounded-md border border-white/15 bg-black/20 p-3 sm:p-4">
                 Admin access is created only by authorized administrators with

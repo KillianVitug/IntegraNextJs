@@ -70,10 +70,14 @@ export const authAccountStatusEnum = pgEnum("auth_account_status", [
   "Locked",
   "Disabled",
 ]);
-export const authOtpPurposeEnum = pgEnum("auth_otp_purpose", [
-  "Onboarding",
-  "Login",
-]);
+export const profileChangeRequestStatusEnum = pgEnum(
+  "profile_change_request_status",
+  ["Pending", "Approved", "Denied", "Cancelled"],
+);
+export const employmentStatusEventStateEnum = pgEnum(
+  "employment_status_event_state",
+  ["Scheduled", "Applied", "Cancelled"],
+);
 export const taxStatusEnum = pgEnum("tax_status", [
   "S",
   "ME",
@@ -700,6 +704,12 @@ export const employees = pgTable(
   },
   (table) => [
     index("idx_employee_no").on(table.employeeNo),
+    index("idx_employees_readiness_page").on(
+      table.employeeType,
+      table.deletedAt,
+      table.lastName,
+      table.firstName,
+    ),
     uniqueIndex("employees_employee_type_no_unique").on(
       table.employeeType,
       table.employeeNo,
@@ -743,6 +753,13 @@ export const employeesGeneralInfo = pgTable(
   (table) => [
     index("idx_general_employee_id").on(table.employeeId),
     index("idx_general_info_department_active").on(table.departmentId).where(sql`${table.deletedAt} is null`),
+    index("idx_general_info_readiness_filters")
+      .on(table.employmentStatus, table.departmentId, table.employeeId)
+      .where(sql`${table.deletedAt} is null`),
+    index("idx_general_info_eligibility_dates").on(
+      table.dateHired,
+      table.separationDate,
+    ),
   ]
 );
 
@@ -3825,6 +3842,7 @@ export const authAccounts = pgTable(
   },
   (table) => [
     index("idx_auth_accounts_status").on(table.status),
+    index("idx_auth_accounts_status_created").on(table.status, table.createdAt),
     index("idx_auth_accounts_employee_id").on(table.employeeId),
     uniqueIndex("uq_auth_accounts_email_lower").on(sql`lower(${table.email})`),
   ]
@@ -3895,27 +3913,6 @@ export const authManagerDepartments = pgTable(
       table.departmentId,
     ),
   ],
-);
-
-export const authEmailOtps = pgTable(
-  "auth_email_otps",
-  {
-    id: uuid("id").defaultRandom().primaryKey(),
-    accountId: uuid("account_id")
-      .notNull()
-      .references(() => authAccounts.id, { onDelete: "cascade" }),
-    purpose: authOtpPurposeEnum("purpose").notNull(),
-    otpHash: varchar("otp_hash", { length: 64 }).notNull(),
-    expiresAt: timestamp("expires_at").notNull(),
-    consumedAt: timestamp("consumed_at"),
-    attemptCount: integer("attempt_count").notNull().default(0),
-    maxAttempts: integer("max_attempts").notNull().default(5),
-    createdAt: timestamp("created_at").notNull().defaultNow(),
-  },
-  (table) => [
-    index("idx_auth_email_otps_account_id").on(table.accountId),
-    index("idx_auth_email_otps_purpose").on(table.purpose),
-  ]
 );
 
 export const authSessions = pgTable(
@@ -3999,6 +3996,120 @@ export const authTemporaryPasswordReveals = pgTable(
   ],
 );
 
+export type EmployeeProfilePersonalChanges = Partial<{
+  firstName: string | null;
+  middleName: string | null;
+  lastName: string | null;
+  suffix: string | null;
+  address: string | null;
+  email: string | null;
+  telephoneNo: string | null;
+  birthday: string | null;
+  civilStatus: "Single" | "Married" | null;
+  gender: "Male" | "Female" | null;
+}>;
+
+export const employeeProfileChangeRequests = pgTable(
+  "employee_profile_change_requests",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    employeeId: uuid("employee_id")
+      .notNull()
+      .references(() => employees.id, { onDelete: "cascade" }),
+    requestedByAccountId: uuid("requested_by_account_id")
+      .notNull()
+      .references(() => authAccounts.id, { onDelete: "restrict" }),
+    status: profileChangeRequestStatusEnum("status")
+      .notNull()
+      .default("Pending"),
+    originalValues: jsonb("original_values")
+      .$type<EmployeeProfilePersonalChanges>()
+      .notNull(),
+    proposedValues: jsonb("proposed_values")
+      .$type<EmployeeProfilePersonalChanges>()
+      .notNull(),
+    requestReason: text("request_reason"),
+    sourceEmployeeUpdatedAt: timestamp("source_employee_updated_at").notNull(),
+    sourceReferencesUpdatedAt: timestamp("source_references_updated_at"),
+    reviewedByAccountId: uuid("reviewed_by_account_id").references(
+      () => authAccounts.id,
+      { onDelete: "set null" },
+    ),
+    reviewerNote: text("reviewer_note"),
+    reviewedAt: timestamp("reviewed_at"),
+    appliedAt: timestamp("applied_at"),
+    createdAt: timestamp("created_at").notNull().defaultNow(),
+    updatedAt: timestamp("updated_at")
+      .notNull()
+      .defaultNow()
+      .$onUpdate(() => new Date()),
+  },
+  (table) => [
+    uniqueIndex("uq_employee_profile_change_pending")
+      .on(table.employeeId)
+      .where(sql`${table.status} = 'Pending'`),
+    index("idx_employee_profile_change_status_created").on(
+      table.status,
+      table.createdAt,
+    ),
+    index("idx_employee_profile_change_requester").on(
+      table.requestedByAccountId,
+      table.createdAt,
+    ),
+  ],
+);
+
+export const employeeEmploymentStatusEvents = pgTable(
+  "employee_employment_status_events",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    employeeId: uuid("employee_id")
+      .notNull()
+      .references(() => employees.id, { onDelete: "cascade" }),
+    previousStatus: employmentStatusEnum("previous_status"),
+    nextStatus: employmentStatusEnum("next_status").notNull(),
+    effectiveDate: date("effective_date").notNull(),
+    state: employmentStatusEventStateEnum("state")
+      .notNull()
+      .default("Scheduled"),
+    reason: text("reason").notNull(),
+    requiresFinalPay: boolean("requires_final_pay").notNull().default(false),
+    initiatedByAccountId: uuid("initiated_by_account_id").references(
+      () => authAccounts.id,
+      { onDelete: "set null" },
+    ),
+    appliedByAccountId: uuid("applied_by_account_id").references(
+      () => authAccounts.id,
+      { onDelete: "set null" },
+    ),
+    cancelledByAccountId: uuid("cancelled_by_account_id").references(
+      () => authAccounts.id,
+      { onDelete: "set null" },
+    ),
+    cancellationReason: text("cancellation_reason"),
+    appliedAt: timestamp("applied_at"),
+    cancelledAt: timestamp("cancelled_at"),
+    createdAt: timestamp("created_at").notNull().defaultNow(),
+    updatedAt: timestamp("updated_at")
+      .notNull()
+      .defaultNow()
+      .$onUpdate(() => new Date()),
+  },
+  (table) => [
+    uniqueIndex("uq_employee_employment_status_scheduled")
+      .on(table.employeeId)
+      .where(sql`${table.state} = 'Scheduled'`),
+    index("idx_employee_employment_status_due").on(
+      table.state,
+      table.effectiveDate,
+    ),
+    index("idx_employee_employment_status_history").on(
+      table.employeeId,
+      table.createdAt,
+    ),
+  ],
+);
+
 export const adminAuditEvents = pgTable(
   "admin_audit_events",
   {
@@ -4008,11 +4119,33 @@ export const adminAuditEvents = pgTable(
     entityId: varchar("entity_id", { length: 255 }),
     action: varchar("action", { length: 120 }).notNull(),
     details: text("details"),
+    subjectEmployeeId: uuid("subject_employee_id").references(
+      () => employees.id,
+      { onDelete: "set null" },
+    ),
+    beforeSnapshot: jsonb("before_snapshot").$type<Record<string, unknown>>(),
+    afterSnapshot: jsonb("after_snapshot").$type<Record<string, unknown>>(),
+    metadata: jsonb("metadata").$type<Record<string, unknown>>(),
+    correlationId: varchar("correlation_id", { length: 120 }),
     createdAt: timestamp("created_at").notNull().defaultNow(),
   },
   (table) => [
     index("idx_admin_audit_created_at").on(table.createdAt),
     index("idx_admin_audit_entity").on(table.entityType, table.entityId),
+    index("idx_admin_audit_entity_created").on(
+      table.entityType,
+      table.entityId,
+      table.createdAt,
+    ),
+    index("idx_admin_audit_actor_created").on(
+      table.actorUserId,
+      table.createdAt,
+    ),
+    index("idx_admin_audit_employee_created").on(
+      table.subjectEmployeeId,
+      table.createdAt,
+    ),
+    index("idx_admin_audit_action_created").on(table.action, table.createdAt),
   ]
 );
 

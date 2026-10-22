@@ -2,12 +2,10 @@ export type AuthActionState = {
   status: "idle" | "success" | "error";
   message: string | null;
   fieldErrors?: Record<string, string[]>;
-  onboarding?: {
-    email: string;
-  };
   passwordSetup?: {
     email: string;
     token: string;
+    minimumLength: 6 | 12;
   };
   temporaryPasswordReveal?: {
     accountId: string;

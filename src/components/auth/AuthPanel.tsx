@@ -1,19 +1,16 @@
 "use client";
 
-import { useActionState, useEffect, useState } from "react";
+import { useActionState } from "react";
 import { useFormStatus } from "react-dom";
 import {
   forgotPasswordAction,
   passwordLoginAction,
-  registerEmployeeAction,
   setPasswordAction,
 } from "@/app/actions/authAction";
 import { initialAuthActionState } from "@/lib/auth/action-state";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-
-type AuthView = "login" | "claim";
 
 const authInputClassName =
   "h-11 border-slate-300 bg-white text-base text-slate-950 placeholder:text-slate-400 focus:ring-slate-900 focus-visible:ring-slate-900 md:h-10 md:text-sm";
@@ -41,9 +38,7 @@ function Message({
   status: "idle" | "success" | "error";
   message: string | null;
 }) {
-  if (!message) {
-    return null;
-  }
+  if (!message) return null;
 
   return (
     <p
@@ -63,18 +58,8 @@ export function AuthPanel({
 }: {
   loginMessage?: string | null;
 }) {
-  const [view, setView] = useState<AuthView>("login");
-  const [passwordSetup, setPasswordSetup] = useState<{
-    email: string;
-    token: string;
-  } | null>(null);
-
   const [passwordLoginState, passwordLoginFormAction] = useActionState(
     passwordLoginAction,
-    initialAuthActionState,
-  );
-  const [registerEmployeeState, registerEmployeeFormAction] = useActionState(
-    registerEmployeeAction,
     initialAuthActionState,
   );
   const [forgotPasswordState, forgotPasswordFormAction] = useActionState(
@@ -85,19 +70,7 @@ export function AuthPanel({
     setPasswordAction,
     initialAuthActionState,
   );
-
-  useEffect(() => {
-    if (passwordLoginState.passwordSetup) {
-      setPasswordSetup(passwordLoginState.passwordSetup);
-      setView("login");
-    }
-  }, [passwordLoginState.passwordSetup]);
-
-  useEffect(() => {
-    if (registerEmployeeState.status === "success") {
-      setView("login");
-    }
-  }, [registerEmployeeState.status]);
+  const passwordSetup = passwordLoginState.passwordSetup;
 
   return (
     <section className="auth-panel rounded-lg border border-white/60 bg-white/95 p-4 text-slate-950 shadow-2xl backdrop-blur sm:p-6 md:p-8">
@@ -107,42 +80,13 @@ export function AuthPanel({
             Secure Access
           </p>
           <h2 className="text-2xl font-semibold tracking-tight text-slate-950 sm:text-3xl">
-            Login and registration
+            Sign in
           </h2>
           <p className="text-sm leading-6 text-slate-600">
-            Employees can claim existing Rank and File records. Admin access is
-            created only by System Admins.
+            Use your assigned email and password. First-time Rank-and-File
+            employees use their lowercase last name followed by their employee
+            number without leading zeroes.
           </p>
-        </div>
-
-        <div className="grid grid-cols-2 rounded-md bg-slate-100 p-1">
-          <button
-            type="button"
-            onClick={() => {
-              setView("login");
-            }}
-            className={`min-h-11 rounded-md px-3 py-2 text-sm font-medium transition ${
-              view === "login"
-                ? "bg-slate-950 text-white"
-                : "text-slate-600 hover:text-slate-950"
-            }`}
-          >
-            Login
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              setView("claim");
-              setPasswordSetup(null);
-            }}
-            className={`min-h-11 rounded-md px-3 py-2 text-sm font-medium transition ${
-              view === "claim"
-                ? "bg-slate-950 text-white"
-                : "text-slate-600 hover:text-slate-950"
-            }`}
-          >
-            Claim Account
-          </button>
         </div>
 
         {passwordSetup ? (
@@ -152,17 +96,12 @@ export function AuthPanel({
                 Set permanent password
               </h3>
               <p className="text-sm text-slate-600">
-                Your temporary password was accepted. Choose a permanent
-                password to finish signing in.
+                Choose a permanent password with at least {passwordSetup.minimumLength} characters.
               </p>
             </div>
             <form action={setPasswordFormAction} className="space-y-4">
               <input type="hidden" name="email" value={passwordSetup.email} />
-              <input
-                type="hidden"
-                name="setupToken"
-                value={passwordSetup.token}
-              />
+              <input type="hidden" name="setupToken" value={passwordSetup.token} />
               <div className="space-y-2">
                 <Label htmlFor="new-password">Permanent password</Label>
                 <Input
@@ -170,8 +109,8 @@ export function AuthPanel({
                   name="password"
                   type="password"
                   className={authInputClassName}
-                  placeholder="At least 5 characters"
-                  minLength={5}
+                  placeholder={`At least ${passwordSetup.minimumLength} characters`}
+                  minLength={passwordSetup.minimumLength}
                   required
                 />
                 {setPasswordState.fieldErrors?.password?.[0] ? (
@@ -188,7 +127,7 @@ export function AuthPanel({
                   type="password"
                   className={authInputClassName}
                   placeholder="Repeat the password"
-                  minLength={5}
+                  minLength={passwordSetup.minimumLength}
                   required
                 />
                 {setPasswordState.fieldErrors?.confirmPassword?.[0] ? (
@@ -207,7 +146,7 @@ export function AuthPanel({
               />
             </form>
           </div>
-        ) : view === "login" ? (
+        ) : (
           <div className="space-y-5">
             <form action={passwordLoginFormAction} className="space-y-4">
               <div className="space-y-2">
@@ -268,120 +207,8 @@ export function AuthPanel({
                 pendingLabel="Requesting..."
               />
             </form>
-
-            {/* TEMP_DISABLED_NO_DOMAIN:
-            <div className="grid grid-cols-2 rounded-full bg-slate-100 p-1">
-              <button type="button">Password</button>
-              <button type="button">Onboarding OTP</button>
-            </div>
-            <form action={requestOtpFormAction} className="space-y-4">
-              <div className="space-y-2">
-                <Label htmlFor="otp-email">Email</Label>
-                <Input id="otp-email" name="email" type="email" required />
-              </div>
-              <SubmitButton
-                idleLabel="Send onboarding code"
-                pendingLabel="Sending code..."
-              />
-            </form>
-            */}
-          </div>
-        ) : (
-          <div className="space-y-5">
-            <form action={registerEmployeeFormAction} className="space-y-4">
-              <div className="space-y-2">
-                <Label htmlFor="employee-register-email">Employee email</Label>
-                <Input
-                  id="employee-register-email"
-                  name="email"
-                  type="email"
-                  className={authInputClassName}
-                  placeholder="name@company.com"
-                  required
-                />
-                {registerEmployeeState.fieldErrors?.email?.[0] ? (
-                  <p className="text-sm text-destructive">
-                    {registerEmployeeState.fieldErrors.email[0]}
-                  </p>
-                ) : null}
-              </div>
-              <div className="space-y-2">
-                <Label htmlFor="employee-register-password">Password</Label>
-                <Input
-                  id="employee-register-password"
-                  name="password"
-                  type="password"
-                  className={authInputClassName}
-                  placeholder="At least 5 characters"
-                  required
-                />
-                {registerEmployeeState.fieldErrors?.password?.[0] ? (
-                  <p className="text-sm text-destructive">
-                    {registerEmployeeState.fieldErrors.password[0]}
-                  </p>
-                ) : null}
-              </div>
-              <div className="space-y-2">
-                <Label htmlFor="employee-register-confirm-password">
-                  Confirm password
-                </Label>
-                <Input
-                  id="employee-register-confirm-password"
-                  name="confirmPassword"
-                  type="password"
-                  className={authInputClassName}
-                  placeholder="Repeat the password"
-                  required
-                />
-                {registerEmployeeState.fieldErrors?.confirmPassword?.[0] ? (
-                  <p className="text-sm text-destructive">
-                    {registerEmployeeState.fieldErrors.confirmPassword[0]}
-                  </p>
-                ) : null}
-              </div>
-              <p className="text-sm text-slate-600">
-                Employees do not choose confidentiality. The account can only
-                be claimed if the email already belongs to a Rank and File
-                employee record.
-              </p>
-              <Message
-                status={registerEmployeeState.status}
-                message={registerEmployeeState.message}
-              />
-              <SubmitButton
-                idleLabel="Claim employee account"
-                pendingLabel="Creating account..."
-              />
-            </form>
-
-            {/* TEMP_DISABLED_NO_DOMAIN:
-            <div className="grid grid-cols-2 rounded-full bg-slate-100 p-1">
-              <button type="button">Employee</button>
-              <button type="button">Admin</button>
-            </div>
-            <form action={registerAdminFormAction} className="space-y-4">
-              <Input name="inviteCode" />
-              <Input name="firstName" />
-              <Input name="lastName" />
-              <Input name="email" type="email" />
-            </form>
-            */}
           </div>
         )}
-
-        {/* TEMP_DISABLED_NO_DOMAIN:
-        {onboardingEmail ? (
-          <div className="space-y-4">
-            <form action={verifyOtpFormAction}>
-              <input type="hidden" name="email" value={onboardingEmail} />
-              <Input name="otp" />
-            </form>
-            <form action={requestOtpFormAction}>
-              <input type="hidden" name="email" value={onboardingEmail} />
-            </form>
-          </div>
-        ) : null}
-        */}
       </div>
     </section>
   );

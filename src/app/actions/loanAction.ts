@@ -31,6 +31,7 @@ import {
 } from "@/zod-schemas/employeeLoan";
 import { stripCommas } from "@/lib/number";
 import { actionClient } from "@/lib/safe-action";
+import { AUTH_PERMISSIONS } from "@/lib/auth/permissions";
 import { flattenValidationErrors } from "next-safe-action";
 import { ensureSemiMonthlyPayrollPeriods } from "@/lib/payroll/engine";
 import {
@@ -1105,7 +1106,7 @@ export async function searchActiveEmployeesForLoan(
 }
 
 export const skipLoanInstallmentAction = actionClient
-  .metadata({ actionName: "skipLoanInstallmentAction" })
+  .metadata({ actionName: "skipLoanInstallmentAction", permission: AUTH_PERMISSIONS.LOANS_MANAGE })
   .schema(skipLoanInstallmentSchema, {
     handleValidationErrorsShape: async (ve) =>
       flattenValidationErrors(ve).fieldErrors,
@@ -1319,7 +1320,7 @@ export const skipLoanInstallmentAction = actionClient
   });
 
 export const saveEmployeeLoanAction = actionClient
-  .metadata({ actionName: "saveEmployeeLoanAction" })
+  .metadata({ actionName: "saveEmployeeLoanAction", permission: AUTH_PERMISSIONS.LOANS_MANAGE })
   .schema(insertEmployeeLoanSchema, {
     handleValidationErrorsShape: async (ve) =>
       flattenValidationErrors(ve).fieldErrors,

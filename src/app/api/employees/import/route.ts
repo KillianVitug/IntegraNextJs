@@ -1,23 +1,22 @@
-import { NextRequest, NextResponse } from "next/server";
+import { NextRequest } from "next/server";
 import {
   EmployeeCsvImportError,
   importEmployeesFromCsv,
   parseCsv,
 } from "@/app/actions/employeeCSVImport";
-import { getCurrentAuthContext } from "@/lib/auth/server";
+import { AUTH_PERMISSIONS } from "@/lib/auth/permissions";
+import { authorizeApi, privateJson } from "@/lib/auth/http";
 
 export async function POST(req: NextRequest) {
   try {
-    const auth = await getCurrentAuthContext();
-    if (!auth || auth.role !== "ADMIN") {
-      return NextResponse.json({ error: "Unauthorized." }, { status: 401 });
-    }
+    const authorization = await authorizeApi([AUTH_PERMISSIONS.EMPLOYEE_MANAGE]);
+    if (authorization.error) return authorization.error;
 
     const formData = await req.formData();
     const file = formData.get("file") as File;
 
     if (!file) {
-      return NextResponse.json(
+      return privateJson(
         { success: false, error: "No file uploaded", errors: ["No file uploaded"] },
         { status: 400 },
       );
@@ -27,10 +26,10 @@ export async function POST(req: NextRequest) {
     const rows = parseCsv(buffer);
     const result = await importEmployeesFromCsv(rows);
 
-    return NextResponse.json(result);
+    return privateJson(result);
   } catch (err) {
     if (err instanceof EmployeeCsvImportError) {
-      return NextResponse.json(
+      return privateJson(
         {
           success: false,
           error: err.message,
@@ -41,7 +40,7 @@ export async function POST(req: NextRequest) {
     }
 
     console.error("CSV IMPORT ERROR:", err);
-    return NextResponse.json(
+    return privateJson(
       {
         success: false,
         error: err instanceof Error ? err.message : "Import failed",

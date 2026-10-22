@@ -1,13 +1,17 @@
-// /app/api/next-employee-no/route.ts
+import { AUTH_PERMISSIONS } from "@/lib/auth/permissions";
+import { authorizeApi, PRIVATE_API_HEADERS } from "@/lib/auth/http";
 import { getNextEmployeeNoPreview } from "@/lib/queries/getNextEmployeeNoPreview";
 import { normalizeEmployeeType } from "@/utils/employeeCode";
 
 export async function GET(request: Request) {
-    const { searchParams } = new URL(request.url);
-    const employeeType = normalizeEmployeeType(searchParams.get("type"));
-    const next = await getNextEmployeeNoPreview(employeeType);
+  const authorization = await authorizeApi([AUTH_PERMISSIONS.EMPLOYEE_MANAGE]);
+  if (authorization.error) return authorization.error;
 
-    return new Response(next, {
-      headers: { "Content-Type": "text/plain" },
-    });
-  }
+  const employeeType = normalizeEmployeeType(
+    new URL(request.url).searchParams.get("type"),
+  );
+  const next = await getNextEmployeeNoPreview(employeeType);
+  return new Response(next, {
+    headers: { ...PRIVATE_API_HEADERS, "Content-Type": "text/plain" },
+  });
+}

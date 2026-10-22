@@ -93,8 +93,8 @@ Target flow:
 2. HR completes general info, department, position, salary, statutory numbers,
    tax profile, payroll mode, payroll terms, bank account, timekeeping ID, and
    leave group.
-3. System creates or links an auth account through `/access-management`.
-4. Employee claims the account through the onboarding/login flow.
+3. HR provisions the Rank-and-File login from Employee Readiness.
+4. Employee signs in with the assigned email and derived initial password, then sets a permanent password.
 5. Employee can view profile, file leave, view payslips, view loan schedules,
    and access permitted files.
 6. HR manages status changes, salary changes, department movement, separation,
@@ -292,37 +292,58 @@ Required completion:
 
 Goal: make the current system coherent, documented, and testable.
 
+Status: Implemented. Full role-authenticated browser acceptance remains pending
+until Employee and Manager Playwright credentials are configured.
+
 Deliverables:
 
-- Keep this `roadmap.md` as the official roadmap.
-- Update `README.md` so it describes Integra instead of the default Next.js
-  starter.
-- Fix route/menu mismatches:
-  - Implement `/employeeLoans`.
-  - Implement `/employeeProfileFiles`.
-  - Replace placeholder `/employeeHome`.
-  - Replace `/home/applications` redirect with a real application queue.
-- Keep existing dirty worktree changes intact; do not revert unrelated work.
-- Run baseline checks before release:
-  - `npm run lint`
-  - `npm run build`
-  - `npm run e2e:hrms-audit`
-  - `npm run e2e:manager-legacy`
+- [x] Keep this `roadmap.md` as the official roadmap.
+- [x] Update `README.md` so it describes Integra instead of the default Next.js
+      starter.
+- [x] Fix route/menu mismatches:
+  - [x] Implement `/employeeLoans`.
+  - [x] Implement `/employeeProfileFiles`.
+  - [x] Replace placeholder `/employeeHome`.
+  - [x] Replace `/home/applications` redirect with a real application queue.
+- [x] Keep existing dirty worktree changes intact; do not revert unrelated work.
+- [x] Run baseline checks before release (2026-10-09):
+  - [x] `npm run lint`
+  - [x] `npm run build`
+  - [x] `npm run e2e:hrms-audit` (2 passed; employee portal scenarios skipped
+        because Employee credentials are not configured).
+  - [x] `npm run e2e:manager-legacy` (4 passed; 30 authenticated scenarios
+        skipped because Manager credentials are not configured).
 
 Acceptance:
 
-- All header and sidebar links resolve to real pages.
-- Employee, Manager, and Admin users land on useful dashboards.
-- No critical route returns app error or not-found for visible navigation.
+- [x] All header and sidebar links resolve to real pages (48 linked routes
+      passed the static route audit).
+- [ ] Employee, Manager, and Admin users land on useful dashboards. The pages
+      are implemented and Admin is browser-verified; Employee and Manager require
+      credentialed browser verification.
+- [ ] No critical route returns app error or not-found for visible navigation.
+      All 42 Admin routes passed in Chromium and Firefox; Employee and Manager
+      authenticated routes require configured test credentials.
 
 ### Phase 1: HR Master Data And Access Foundation
 
 Goal: make employee records the shared source of truth.
 
+Status: In progress — acceptance and security hardening.
+
+Verification (2026-10-13): TypeScript, lint, production build, the static
+Phase 1 foundation verifier, and `git diff --check` pass. Acceptance remains
+blocked until a disposable `PHASE1_TEST_DATABASE_URL` (different from
+`DATABASE_URL`) is configured so the destructive workflow and no-skip role
+suites can run. The acceptance runner creates isolated role personas at
+runtime. The 299 missing employee emails remain `EMAIL_MISSING` readiness
+warnings pending authoritative HR data; no employee records were fabricated
+or changed.
+
 Deliverables:
 
 - Complete employee readiness dashboard.
-- Complete onboarding and account claim flow.
+- Complete employee login provisioning and first-time password flow.
 - Add profile-change request workflow.
 - Add employment status/offboarding flow.
 - Harden permission gates per route and server action.
@@ -491,7 +512,7 @@ Required checks:
 
 Scenario tests to add or expand:
 
-- Employee account claim, login, dashboard, leave request, payslip view, loan
+- Employee login provisioning, first-time setup, dashboard, leave request, payslip view, loan
   view, and file view.
 - Manager department scoping, schedule request, DTR import, DTR correction, and
   team calendar.
@@ -518,4 +539,3 @@ Integra can be considered fully integrated for v1 when:
   are generated as real artifacts.
 - Audit, permission, and readiness checks are strong enough for production use.
 - The HRMS audit and manager legacy-browser test suites pass consistently.
-

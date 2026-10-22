@@ -20,12 +20,23 @@ import {
   shiftScheduleEnum,
   taxStatusEnum,
 } from "@/db/schema";
-import { requireAdmin, syncLinkedAccountEmailTx } from "@/lib/auth/server";
-import { acquireAccountLifecycleLockTx, assertAccountAdminTx, assertEmployeeConfidentialityChangeTx } from "@/lib/auth/lifecycle";
+import {
+  requireAdmin,
+  revokePendingEmployeeSetupTx,
+  syncLinkedAccountEmailTx,
+} from "@/lib/auth/server";
+import {
+  acquireAccountLifecycleLockTx,
+  assertAccountAdminTx,
+  assertEmployeeConfidentialityChangeTx,
+} from "@/lib/auth/lifecycle";
 import { DEFAULT_EMPLOYEE_TYPE } from "@/utils/employeeCode";
 import { InvalidEmployeeNoError, normalizeEmployeeNoForSave } from "@/utils/employeeNo";
 import { lockAttendancePayrollInput } from "@/lib/payroll/attendanceSourceGuard";
-import { assertProfileScheduleUnchanged, ProfileScheduleChangeError } from "@/lib/scheduling/profile-schedule-guard";
+import {
+  assertProfileScheduleUnchanged,
+  ProfileScheduleChangeError,
+} from "@/lib/scheduling/profile-schedule-guard";
 
 type RawCsvRow = Record<string, unknown>;
 
@@ -272,8 +283,13 @@ export async function importEmployeesFromCsv(
         !existingEmployee,
         { hoursWorked: "0", minutesWorked: "0" },
         pickDefined(row, [
-          "timekeepingId", "shiftSchedule", "checkInTime", "checkOutTime",
-          "restDay", "hoursWorked", "minutesWorked",
+          "timekeepingId",
+          "shiftSchedule",
+          "checkInTime",
+          "checkOutTime",
+          "restDay",
+          "hoursWorked",
+          "minutesWorked",
         ]),
       );
       const currentTimekeeping = existingEmployee
@@ -285,7 +301,9 @@ export async function importEmployeesFromCsv(
         assertProfileScheduleUnchanged(currentTimekeeping, timekeepingData);
       } catch (error) {
         if (error instanceof ProfileScheduleChangeError) {
-          throw new EmployeeCsvImportError([`Row ${row.rowNumber}: ${error.message}`]);
+          throw new EmployeeCsvImportError([
+            `Row ${row.rowNumber}: ${error.message}`,
+          ]);
         }
         throw error;
       }
@@ -308,8 +326,11 @@ export async function importEmployeesFromCsv(
       const positionId = await resolvePositionId(tx, row, lookups, summary);
 
       if (row.confidentialityLevel !== undefined) {
-        await assertEmployeeConfidentialityChangeTx(tx, employeeId,
-          row.confidentialityLevel as (typeof confidentialityLevelEnum.enumValues)[number]);
+        await assertEmployeeConfidentialityChangeTx(
+          tx,
+          employeeId,
+          row.confidentialityLevel as (typeof confidentialityLevelEnum.enumValues)[number],
+        );
       }
       await upsertEmployeeOwnedRow(tx, employeesGeneralInfo, employeeId, {
         ...pickDefined(row, [
@@ -389,6 +410,7 @@ export async function importEmployeesFromCsv(
       if (typeof row.email === "string") {
         await syncLinkedAccountEmailTx(tx, employeeId, row.email);
       }
+      await revokePendingEmployeeSetupTx(tx, employeeId);
 
       await upsertEmployeeOwnedRow(
         tx,

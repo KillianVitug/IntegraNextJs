@@ -13,8 +13,10 @@ import {
 import { getNextEmployeeNoPreview } from "@/lib/queries/getNextEmployeeNoPreview";
 import { getRecurringEntriesByEmployee } from "@/app/actions/recurrigEntryAction";
 import { getEmployeeSalaryTabView } from "@/lib/payroll/salaryResolver";
-import { hasPermission, requireAdmin } from "@/lib/auth/server";
-import { AUTH_PERMISSIONS } from "@/lib/auth/permissions";
+import { hasPermission, requirePermission } from "@/lib/auth/server";
+import { AUTH_GROUP_KEYS, AUTH_PERMISSIONS } from "@/lib/auth/permissions";
+import { listEmploymentStatusEvents } from "@/lib/employmentLifecycle";
+import { EmploymentLifecyclePanel } from "./EmploymentLifecyclePanel";
 import type { EmployeeRecurringAccountCodeOption } from "@/zod-schemas/employeeRecurringEntries";
 import {
     DEFAULT_EMPLOYEE_TYPE,
@@ -39,20 +41,20 @@ export default async function EmployeeFormPage({
     searchParams: Promise<{ [key: string]: string | undefined }>;
 }) {
     try {
-        const auth = await requireAdmin();
-        const { employeeId, employeeType } = await searchParams;
-        const canManageEmployeeType = isManagerialConfidentialityLevel(auth.confidentialityLevel);
-        const initialEmployeeType = canManageEmployeeType && employeeType === "ADMIN" ? "ADMIN" : DEFAULT_EMPLOYEE_TYPE;
+        const auth = await requirePermission(AUTH_PERMISSIONS.EMPLOYEE_MANAGE, { redirectTo: "/" });
+        const { employeeId } = await searchParams;
         let employee = undefined;
         let salaryTabView = null;
+        let employmentEvents: Awaited<ReturnType<typeof listEmploymentStatusEvents>> = [];
         const nextEmployeeNo = !employeeId
-            ? await getNextEmployeeNoPreview(initialEmployeeType)
+            ? await getNextEmployeeNoPreview(DEFAULT_EMPLOYEE_TYPE)
             : undefined;
 
         if (employeeId) {
             employee = await getEmployee(employeeId);
             if (employee) {
                 salaryTabView = await getEmployeeSalaryTabView(employeeId);
+                employmentEvents = await listEmploymentStatusEvents(employeeId);
             }
         }
 
@@ -106,14 +108,16 @@ export default async function EmployeeFormPage({
                         positions={positions} 
                         slvlGroups={slvlGroups} 
                         nextEmployeeNo={nextEmployeeNo} 
-                        canManageEmployeeType={canManageEmployeeType}
-                        canManageAccess={hasPermission(auth, AUTH_PERMISSIONS.ACCESS_MANAGE)}
-                        initialEmployeeType={initialEmployeeType}
+                        canManageEmployeeType={isManagerialConfidentialityLevel(auth.confidentialityLevel)}
+                        canArchiveEmployee={auth.groupKeys.includes(AUTH_GROUP_KEYS.SYSTEM_ADMIN)}
                         customPayrollCodes={customPayrollCodes}
                         recurringEntries={recurringEntries}
                         recurringAccountCodeOptions={recurringAccountCodeOptions}
                         salaryTabView={salaryTabView}
                         />
+                        {employee?.id && hasPermission(auth, AUTH_PERMISSIONS.EMPLOYEE_LIFECYCLE_MANAGE) ? (
+                            <EmploymentLifecyclePanel employeeId={employee.id} events={employmentEvents} />
+                        ) : null}
                     </>
                 )}
             </div>

@@ -16,6 +16,10 @@ import { ModeToggle } from "@/components/ModeToggle";
 import { NavButtonMenu } from "./NavButtonMenu";
 import { getCurrentAuthContext, hasPermission } from "@/lib/auth/server";
 import { AUTH_PERMISSIONS } from "@/lib/auth/permissions";
+import {
+  EMPLOYEE_ADMIN_NAVIGATION,
+  getAdminRoutePermission,
+} from "@/lib/auth/route-permissions";
 import { PayrollHeaderMenu } from "./PayrollHeaderMenu";
 
 export async function Header() {
@@ -23,10 +27,24 @@ export async function Header() {
   const canManageAccess = auth
     ? hasPermission(auth, AUTH_PERMISSIONS.ACCESS_MANAGE)
     : false;
+  const employeeFoundationChoices = auth
+    ? EMPLOYEE_ADMIN_NAVIGATION.filter((item) =>
+        hasPermission(auth, item.permission),
+      )
+    : [];
+  const canNavigate = (href: string) => {
+    const permission = getAdminRoutePermission(href);
+    return Boolean(auth && (!permission || hasPermission(auth, permission)));
+  };
+  const employeeChoices = [
+    { title: "Search Employee", href: "/employeeMaster" },
+    { title: "New Employee", href: "/employeeMaster/form" },
+    ...employeeFoundationChoices,
+  ].filter((item) => canNavigate(item.href));
 
   return (
     <header className="animate-slide bg-background h-12 p-2 border-b sticky top-0 z-max">
-      <div className="flex h-8 min-w-0 items-center justify-between w-full">
+      <div className="flex h-8 items-center justify-between w-full">
         <div className="flex items-center gap-2">
           <NavButton href="/home" label="Home" icon={HomeIcon} />
           <Link
@@ -40,18 +58,17 @@ export async function Header() {
           </Link>
         </div>
 
-        <div className="flex min-w-0 items-center overflow-x-auto">
-          <NavButtonMenu
-            icon={UsersRound}
-            label="Employee Menu"
-            aria-label="Employee Menu"
-            choices={[
-              { title: "Search Employee", href: "/employeeMaster" },
-              { title: "New Employee", href: "/employeeMaster/form" },
-            ]}
-          />
+        <div className="flex items-center">
+          {employeeChoices.length > 0 ? (
+            <NavButtonMenu
+              icon={UsersRound}
+              label="Employee Menu"
+              aria-label="Employee Menu"
+              choices={employeeChoices}
+            />
+          ) : null}
 
-          <NavButtonMenu
+          {canNavigate("/leaves") ? <NavButtonMenu
             icon={Calendar1Icon}
             label="Schedules and leave"
             aria-label="Schedules and leave"
@@ -62,7 +79,7 @@ export async function Header() {
               { title: "Branch Calendar", href: "/branchCalendar" },
               { title: "Create Leave Request", href: "/leaves/form" },
             ]}
-          />
+          /> : null}
           <NavButtonMenu
             icon={BanknoteIcon}
             label="Salary Adjustment"
@@ -75,9 +92,11 @@ export async function Header() {
             ]}
           />
 
-          <PayrollHeaderMenu attendanceEnabled={process.env.ATTENDANCE_SOURCE_ENABLED === "true"}/>
+          <PayrollHeaderMenu
+            attendanceEnabled={process.env.ATTENDANCE_SOURCE_ENABLED === "true"}
+          />
 
-          <NavButtonMenu
+          {canNavigate("/loans") ? <NavButtonMenu
             icon={HandCoins}
             label="Loan Menu"
             aria-label="Loan Menu"
@@ -85,9 +104,9 @@ export async function Header() {
               { title: "Employee Loan Table", href: "/loans" },
               { title: "Create Employee Loan", href: "/loans/form" },
             ]}
-          />
+          /> : null}
 
-          <NavButtonMenu
+          {canNavigate("/employeeFiles") ? <NavButtonMenu
             icon={FolderUpIcon}
             label="File Menu"
             aria-label="File Menu"
@@ -95,19 +114,24 @@ export async function Header() {
               { title: "Employee File Table", href: "/employeeFiles" },
               { title: "Upload Employee File", href: "/employeeFiles/form" },
             ]}
-          />
+          /> : null}
 
-          <NavButtonMenu
+          {canNavigate("/constants") || canManageAccess ? <NavButtonMenu
             icon={Settings}
             label="Settings"
             aria-label="Settings Menu"
             choices={[
-              ...(canManageAccess
-                ? [{ title: "Users & access", href: "/access-management" }]
-                : []),
               {
                 title: "General Codes Menu",
                 children: [
+                  ...(canManageAccess
+                    ? [
+                        {
+                          title: "Access Management",
+                          href: "/access-management",
+                        },
+                      ]
+                    : []),
                   {
                     title: "Account Codes",
                     href: "/constants/accountCode/form",
@@ -202,7 +226,7 @@ export async function Header() {
                 ],
               },
             ]}
-          />
+          /> : null}
 
           <ModeToggle />
 

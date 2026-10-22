@@ -1,7 +1,9 @@
-import { NextResponse } from "next/server";
 import { fetchPositions } from "@/lib/queries/fetchLookupData";
+import { authorizeApi, privateJson } from "@/lib/auth/http";
 
 export async function GET() {
+  const authorization = await authorizeApi();
+  if (authorization.error) return authorization.error;
   const positions = await fetchPositions();
-  return NextResponse.json(positions, { headers: { "Cache-Control": "public, s-maxage=3600, stale-while-revalidate=86400" } });
+  return privateJson(positions);
 }

@@ -1,12 +1,12 @@
 # SMTP Setup
 
-The auth system already sends onboarding OTP and admin invite emails through Nodemailer.
+SMTP is used for administrator invitations. Rank-and-File employee login
+provisioning does not send email or verification codes.
 
 ## Recommended production setup
 
-Use a transactional SMTP provider with a verified domain. The default local config now assumes Resend SMTP.
-
-Use these values in `.env.local`:
+Use a transactional SMTP provider with a verified domain. Example values for
+Resend SMTP:
 
 ```env
 SMTP_HOST=smtp.resend.com
@@ -19,52 +19,23 @@ MAIL_FROM_NAME=Mahalo
 MAIL_REPLY_TO=you@example.com
 ```
 
-Notes:
+- `MAIL_FROM_EMAIL` must belong to a domain verified with the provider.
+- `MAIL_REPLY_TO` is optional.
+- Restart the application after changing SMTP credentials.
+- Configure SPF, DKIM, and DMARC for the sending domain.
 
-- `MAIL_FROM_EMAIL` must belong to a domain verified with your provider.
-- `MAIL_REPLY_TO` is optional. If set, human replies go there instead of the sender mailbox.
-- Restart the app after changing SMTP credentials.
+## Employee first-time access
 
-## Domain requirements
+HR provisions Rank-and-File access from Employee Readiness and communicates the
+credentials outside the application. Employees sign in with their assigned
+email and an initial password made from their normalized lowercase last name
+plus employee number without leading zeroes. After that sign-in, they must set
+a permanent password containing at least six characters.
 
-For production deliverability, configure these DNS records on your sending domain:
-
-- SPF
-- DKIM
-- DMARC
-
-## Temporary Yahoo fallback
-
-If you must keep Yahoo during migration:
-
-```env
-SMTP_HOST=smtp.mail.yahoo.com
-SMTP_PORT=465
-SMTP_SECURE=true
-SMTP_USER=killianjarelvitug@yahoo.com
-SMTP_PASS=<Yahoo app password>
-MAIL_FROM_EMAIL=killianjarelvitug@yahoo.com
-MAIL_FROM_NAME=Mahalo
-MAIL_REPLY_TO=killianjarelvitug@yahoo.com
-```
-
-Notes:
-
-- `SMTP_PASS` must be a Yahoo app password, not your normal Yahoo password.
-- If Yahoo returns `535 5.7.0 (#AUTH005) Too many bad auth attempts`, stop retrying, wait out the lockout, create a fresh Yahoo app password, update `.env.local`, and restart the app before testing again.
-- Do not use a personal Yahoo mailbox as the long-term production OTP sender.
-
-## Important auth flow note
-
-The bootstrap OTP is not the permanent password.
-
-Flow:
-
-1. Request or receive the onboarding OTP.
-2. Verify the OTP in the login onboarding flow.
-3. Set a permanent password.
-4. Use email plus permanent password for normal login.
+No employee onboarding password, verification code, or OTP is sent through
+SMTP.
 
 ## Inbound email
 
-SMTP only sends outbound email. If you want the application to read incoming mail, add a separate inbound mechanism later, such as IMAP polling or an email provider webhook.
+SMTP only sends outbound email. Reading incoming mail would require a separate
+mechanism such as IMAP polling or an email-provider webhook.

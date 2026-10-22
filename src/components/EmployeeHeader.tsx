@@ -1,4 +1,4 @@
-import { HomeIcon, File, UsersRound, LogOut } from 'lucide-react';
+import { HomeIcon, File, UsersRound, LogOut, Banknote, FolderOpen } from 'lucide-react';
 import Link from 'next/link';
 import { logoutAction } from "@/app/actions/authAction";
 import { Button } from '@/components/ui/button';
@@ -42,19 +42,29 @@ export function EmployeeHeader() {
                     />
 
                     <NavButtonMenu
-                        icon={File}
+                        icon={Banknote}
                         label="Loan Menu"
                         aria-label='Loan Menu'
                         choices={[
-                            { title: "Employee Loan Table", href: "/loans" },
+                            { title: "My Loans", href: "/employeeLoans" },
                         ]}
                     />
+
                     <NavButtonMenu
                         icon={File}
                         label="Payslip Menu"
                         aria-label='Payslip Menu'
                         choices={[
                             { title: "Employee Payslip Table", href: "/employeePayslips" },
+                        ]}
+                    />
+
+                    <NavButtonMenu
+                        icon={FolderOpen}
+                        label="File Menu"
+                        aria-label='File Menu'
+                        choices={[
+                            { title: "My Employee Files", href: "/employeeProfileFiles" },
                         ]}
                     />
 
@@ -73,16 +83,6 @@ export function EmployeeHeader() {
                         ]}
                     /> */}
 
-
-                    <NavButtonMenu
-                        icon={File}
-                        label="File Menu"
-                        aria-label='File Menu'
-                        choices={[
-                            { title: "Employee File Table", href: "/employeeFiles" },
-                            { title: "Upload Employee File", href: "/employeeFiles/form" }
-                        ]}
-                    />
                     <ModeToggle />
 
                     <form action={logoutAction}>

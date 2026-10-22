@@ -7,7 +7,7 @@ import path from "node:path";
 import { NeonPreparedQuery } from "drizzle-orm/neon-serverless/session";
 import { eq, inArray, sql } from "drizzle-orm";
 import {
-  adminAuditEvents, authAccountPermissionGroups, authAccounts, authEmailOtps,
+  adminAuditEvents, authAccountPermissionGroups, authAccounts,
   authManagerDepartments, authPasswordSetupTokens, authPermissionGroups, authSessions,
   department, employees, employeesGeneralInfo, employeesOtherReferences,
 } from "@/db/schema";
@@ -201,7 +201,6 @@ async function main() {
     pass("removing-manager-role-clears-former-scope");
     for (const status of ["Active", "Disabled", "Locked", "PendingSetup"] as const) {
       const target = await fixture("EMPLOYEE", status), resetData = await get(admin, target);
-      await db.insert(authEmailOtps).values({ accountId: target.accountId!, purpose: "Onboarding", otpHash: digest(randomUUID()), expiresAt: new Date(Date.now() + 600_000) });
       await db.insert(authPasswordSetupTokens).values({ accountId: target.accountId!, tokenHash: digest(randomUUID()), expiresAt: new Date(Date.now() + 600_000) });
       const reset = await command(admin, { ...expected(resetData), operation: "resetPassword", tempPassword: `${password}Reset`, confirmTempPassword: `${password}Reset` });
       assert.equal(reset.data!.account!.status, status); assert.equal(reset.data!.account!.mustSetPassword, true);
@@ -209,7 +208,6 @@ async function main() {
       assert.ok(await verifyPassword(`${password}Reset`, (await account(target)).passwordHash!));
       assert.equal(await verifyPassword(password, (await account(target)).passwordHash!), false);
       assert.ok((await state(target)).sessions.every(row => row.revokedAt));
-      assert.equal((await db.select().from(authEmailOtps).where(eq(authEmailOtps.accountId, target.accountId!))).length, 0);
       assert.equal((await db.select().from(authPasswordSetupTokens).where(eq(authPasswordSetupTokens.accountId, target.accountId!))).length, 0);
       assert.equal(await as(target, () => server.getCurrentAuthContext()), null);
       pass(`reset-${status.toLowerCase()}-preserves-status-and-revokes-old-credentials`);

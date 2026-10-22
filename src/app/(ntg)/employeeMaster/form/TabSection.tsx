@@ -29,13 +29,13 @@ export default function TabsSection({
   canManageAccess = false,
   activeTab,
   onTabChange,
-  employeeDirty,
-  isSaving,
-  onSaveEmployee,
-  onAccessSaved,
-  accountPending,
-  onAccountPendingChange,
-  accessRefreshKey,
+  employeeDirty = false,
+  isSaving = false,
+  onSaveEmployee = () => undefined,
+  onAccessSaved = () => undefined,
+  accountPending = false,
+  onAccountPendingChange = () => undefined,
+  accessRefreshKey = 0,
 }: {
   employee?: SelectEmployeeWithRelationsSchemaType; // ✅ optional now
   departments: { id: number; name: string }[];
@@ -53,13 +53,13 @@ export default function TabsSection({
   canManageAccess?: boolean;
   activeTab: string;
   onTabChange: (tab: string) => void;
-  employeeDirty: boolean;
-  isSaving: boolean;
-  onSaveEmployee: () => void;
-  onAccessSaved: (data: EmployeeAccountAccessData) => void;
-  accountPending: boolean;
-  onAccountPendingChange: (pending: boolean) => void;
-  accessRefreshKey: number;
+  employeeDirty?: boolean;
+  isSaving?: boolean;
+  onSaveEmployee?: () => void;
+  onAccessSaved?: (data: EmployeeAccountAccessData) => void;
+  accountPending?: boolean;
+  onAccountPendingChange?: (pending: boolean) => void;
+  accessRefreshKey?: number;
 }) {
   return (
     <Tabs value={activeTab} onValueChange={onTabChange}>

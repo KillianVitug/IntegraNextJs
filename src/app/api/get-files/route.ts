@@ -1,6 +1,19 @@
-import { documentRequest } from "@/lib/employee-documents/http";
-import { listFiles } from "@/lib/employee-documents/service";
-export const dynamic = "force-dynamic";
-export async function GET(request: Request) {
-  return documentRequest(request, async actor => Response.json(await listFiles(actor, new URL(request.url).searchParams.get("groupId") ?? "")));
+import { z } from "zod";
+import { AUTH_PERMISSIONS } from "@/lib/auth/permissions";
+import { authorizeApi, privateJson } from "@/lib/auth/http";
+import { getFilesByGroup } from "@/lib/queries/getEmployeeFiles";
+
+export async function GET(req: Request) {
+  const authorization = await authorizeApi([AUTH_PERMISSIONS.FILES_MANAGE]);
+  if (authorization.error) return authorization.error;
+
+  const groupId = z
+    .string()
+    .uuid()
+    .safeParse(new URL(req.url).searchParams.get("groupId"));
+  if (!groupId.success) {
+    return privateJson({ error: "Invalid folder ID." }, { status: 400 });
+  }
+
+  return privateJson(await getFilesByGroup(groupId.data));
 }

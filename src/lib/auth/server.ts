@@ -1,21 +1,34 @@
 import { cache } from "react";
 import { cookies, headers } from "next/headers";
 import { redirect } from "next/navigation";
-import { and, desc, eq, gt, inArray, isNull, sql } from "drizzle-orm";
+import {
+  and,
+  desc,
+  eq,
+  gt,
+  ilike,
+  inArray,
+  isNull,
+  lte,
+  notExists,
+  or,
+  sql,
+} from "drizzle-orm";
 import { db, type DbClient } from "@/db";
 import {
+  adminAuditEvents,
   authAccountPermissionGroups,
   authAccounts,
   authAdminInvites,
-  authEmailOtps,
   authManagerDepartments,
   authPermissionGroups,
   authPasswordSetupTokens,
   authSessions,
+  authTemporaryPasswordReveals,
   department,
+  employeeEmploymentStatusEvents,
   employees,
   employeesGeneralInfo,
-  employeesOtherReferences,
 } from "@/db/schema";
 import { authConfig } from "@/lib/auth/config";
 import {
@@ -27,7 +40,6 @@ import {
   verifyPassword,
 } from "@/lib/auth/crypto";
 import { sendAdminInviteEmail } from "@/lib/auth/mailer";
-import { issueOnboardingOtp } from "@/lib/auth/onboarding";
 import { getAppRoleFromConfidentialityLevel, type AppRole } from "@/utils/getEmployeeLevel";
 import {
   AUTH_GROUP_KEYS,
@@ -39,7 +51,10 @@ import {
   getPermissionsForGroups,
   isAuthGroupKey,
 } from "@/lib/auth/permissions";
-import { currentDepartmentMemberStatusCondition } from "@/lib/employmentStatus";
+import {
+  currentDepartmentMemberStatusCondition,
+  separatedEmploymentStatuses,
+} from "@/lib/employmentStatus";
 import {
   acquireAccountLifecycleLockTx,
   assertNotRemovingLastSystemAdminTx,
@@ -179,6 +194,25 @@ export const getCurrentAuthContext = cache(async (): Promise<AuthContext | null>
         eq(authSessions.sessionTokenHash, sessionTokenHash),
         isNull(authSessions.revokedAt),
         gt(authSessions.expiresAt, now),
+        currentDepartmentMemberStatusCondition(),
+        notExists(
+          db
+            .select({ id: employeeEmploymentStatusEvents.id })
+            .from(employeeEmploymentStatusEvents)
+            .where(
+              and(
+                eq(employeeEmploymentStatusEvents.employeeId, employees.id),
+                eq(employeeEmploymentStatusEvents.state, "Scheduled"),
+                inArray(employeeEmploymentStatusEvents.nextStatus, [
+                  ...separatedEmploymentStatuses,
+                ]),
+                lte(
+                  employeeEmploymentStatusEvents.effectiveDate,
+                  sql<string>`timezone('Asia/Manila', now())::date`,
+                ),
+              ),
+            ),
+        ),
       ),
     )
     .limit(1);
@@ -355,7 +389,11 @@ export async function assertManagerCanAccessEmployee(args: {
   return true;
 }
 
-export async function createSessionTx(tx: DbClient, accountId: string, expectedPasswordHash?: string) {
+export async function createSessionTx(
+  tx: DbClient,
+  accountId: string,
+  expectedPasswordHash?: string,
+) {
   await acquireAccountLifecycleLockTx(tx);
   const now = new Date();
   const expiresAt = addDays(now, authConfig.sessionTtlDays);
@@ -364,12 +402,19 @@ export async function createSessionTx(tx: DbClient, accountId: string, expectedP
   const headerStore = await headers();
 
   const current = await getAccountAccessStateTx(tx, accountId);
-  if (current.account.status !== "Active" || current.employeeDeletedAt
-    || current.account.mustSetPassword
-    || (expectedPasswordHash != null && current.account.passwordHash !== expectedPasswordHash)
-    || !getAppRoleForGroups(current.groupKeys)) {
-    throw new Error("This account is no longer eligible to sign in. Please sign in again.");
+  if (
+    current.account.status !== "Active" ||
+    current.employeeDeletedAt ||
+    current.account.mustSetPassword ||
+    (expectedPasswordHash != null &&
+      current.account.passwordHash !== expectedPasswordHash) ||
+    !getAppRoleForGroups(current.groupKeys)
+  ) {
+    throw new Error(
+      "This account is no longer eligible to sign in. Please sign in again.",
+    );
   }
+
   await tx.insert(authSessions).values({
     accountId,
     sessionTokenHash,
@@ -378,45 +423,73 @@ export async function createSessionTx(tx: DbClient, accountId: string, expectedP
     ipAddress: headerStore.get("x-forwarded-for")?.split(",")[0]?.trim() ?? null,
     userAgent: headerStore.get("user-agent"),
   });
+
   return { rawToken, expiresAt };
 }
 
-export async function setCreatedSessionCookie(session: { rawToken: string; expiresAt: Date }) {
+export async function setCreatedSessionCookie(session: {
+  rawToken: string;
+  expiresAt: Date;
+}) {
   await setSessionCookie(session.rawToken, session.expiresAt);
 }
 
-export async function createSession(accountId: string, expectedPasswordHash?: string) {
-  const session = await db.transaction((tx) => createSessionTx(tx, accountId, expectedPasswordHash));
+export async function createSession(
+  accountId: string,
+  expectedPasswordHash?: string,
+) {
+  const session = await db.transaction((tx) =>
+    createSessionTx(tx, accountId, expectedPasswordHash),
+  );
   await setCreatedSessionCookie(session);
 }
 
-export async function signInWithPassword(email: string, password: string, allowPasswordSetup = true) {
+export async function signInWithPassword(
+  email: string,
+  password: string,
+  allowPasswordSetup = true,
+) {
   const candidate = await findAuthAccountByEmail(email);
-  if (!candidate || candidate.status !== "Active" || !candidate.passwordHash
-    || (!allowPasswordSetup && candidate.mustSetPassword)) return null;
+  if (
+    !candidate ||
+    candidate.status !== "Active" ||
+    !candidate.passwordHash ||
+    (!allowPasswordSetup && candidate.mustSetPassword)
+  ) {
+    return null;
+  }
+
   const candidatePasswordHash = candidate.passwordHash;
-  // Password verification is deliberately outside the shared lifecycle lock;
-  // only an unchanged credential may proceed once current eligibility is checked.
-  if (!await verifyPassword(password, candidatePasswordHash)) return null;
+  if (!(await verifyPassword(password, candidatePasswordHash))) return null;
 
   const result = await db.transaction(async (tx) => {
     await acquireAccountLifecycleLockTx(tx);
     const account = await findAuthAccountByEmail(email, tx);
-    if (!account || account.id !== candidate.id || account.status !== "Active"
-      || account.passwordHash !== candidatePasswordHash
-      || (!allowPasswordSetup && account.mustSetPassword)) return null;
+    if (
+      !account ||
+      account.id !== candidate.id ||
+      account.status !== "Active" ||
+      account.passwordHash !== candidatePasswordHash ||
+      account.mustSetPassword
+    ) {
+      return null;
+    }
+
     const role = await getRoleForAccount(account.id, tx);
     if (!role) return null;
-    if (account.mustSetPassword) {
-      const setupToken = await createPasswordSetupTokenTx(tx, account.id);
-      return { role, email: account.email, setupToken, session: null };
-    }
-    await tx.update(authAccounts).set({ lastLoginAt: new Date() }).where(eq(authAccounts.id, account.id));
+
+    await tx
+      .update(authAccounts)
+      .set({ lastLoginAt: new Date() })
+      .where(eq(authAccounts.id, account.id));
     const session = await createSessionTx(tx, account.id, candidatePasswordHash);
     return { role, email: account.email, setupToken: null, session };
   });
+
   if (result?.session) await setCreatedSessionCookie(result.session);
-  return result ? { role: result.role, email: result.email, setupToken: result.setupToken } : null;
+  return result
+    ? { role: result.role, email: result.email, setupToken: result.setupToken }
+    : null;
 }
 
 export async function logout() {
@@ -443,17 +516,43 @@ export async function revokeAccountArtifactsTx(
   accountId: string,
   now = new Date(),
 ) {
+  await revokeAccountArtifactsForAccountIdsTx(tx, [accountId], now);
+}
+
+export async function revokeAccountArtifactsForAccountIdsTx(
+  tx: DbClient,
+  accountIds: string[],
+  now = new Date(),
+) {
+  if (accountIds.length === 0) return;
+
   await tx
     .update(authSessions)
     .set({ revokedAt: now })
-    .where(and(eq(authSessions.accountId, accountId), isNull(authSessions.revokedAt)));
-  await tx.delete(authEmailOtps).where(eq(authEmailOtps.accountId, accountId));
+    .where(
+      and(
+        inArray(authSessions.accountId, accountIds),
+        isNull(authSessions.revokedAt),
+      ),
+    );
   await tx
     .delete(authPasswordSetupTokens)
-    .where(eq(authPasswordSetupTokens.accountId, accountId));
+    .where(inArray(authPasswordSetupTokens.accountId, accountIds));
+  await tx
+    .update(authTemporaryPasswordReveals)
+    .set({ revealedAt: now })
+    .where(
+      and(
+        inArray(authTemporaryPasswordReveals.accountId, accountIds),
+        isNull(authTemporaryPasswordReveals.revealedAt),
+      ),
+    );
 }
 
-export async function getRoleForAccount(accountId: string, database: DbClient = db): Promise<AppRole> {
+export async function getRoleForAccount(
+  accountId: string,
+  database: DbClient = db,
+): Promise<AppRole> {
   const [record] = await database
     .select({
       confidentialityLevel: employeesGeneralInfo.confidentialityLevel,
@@ -484,6 +583,7 @@ export async function syncLinkedAccountEmailTx(
   tx: DbClient,
   employeeId: string,
   email: string | null,
+  now = new Date(),
 ) {
   const account = await tx.query.authAccounts.findFirst({
     where: eq(authAccounts.employeeId, employeeId),
@@ -494,7 +594,7 @@ export async function syncLinkedAccountEmailTx(
   });
 
   if (!account) {
-    return;
+    return null;
   }
 
   const normalizedEmail = normalizeOptionalEmail(email);
@@ -503,10 +603,9 @@ export async function syncLinkedAccountEmailTx(
   }
 
   if (account.email === normalizedEmail) {
-    return;
+    return { accountId: account.id, previousEmail: account.email, nextEmail: normalizedEmail, changed: false };
   }
 
-  const now = new Date();
   await tx
     .update(authAccounts)
     .set({
@@ -516,6 +615,33 @@ export async function syncLinkedAccountEmailTx(
     .where(eq(authAccounts.id, account.id));
 
   await revokeAccountArtifactsTx(tx, account.id, now);
+  return {
+    accountId: account.id,
+    previousEmail: account.email,
+    nextEmail: normalizedEmail,
+    changed: true,
+  };
+}
+
+export async function revokePendingEmployeeSetupTx(
+  tx: DbClient,
+  employeeId: string,
+  now = new Date(),
+) {
+  const account = await tx.query.authAccounts.findFirst({
+    where: eq(authAccounts.employeeId, employeeId),
+    columns: {
+      id: true,
+      status: true,
+    },
+  });
+
+  if (!account || account.status !== "PendingSetup") {
+    return false;
+  }
+
+  await revokeAccountArtifactsTx(tx, account.id, now);
+  return true;
 }
 
 export async function disableLinkedAccountTx(tx: DbClient, employeeId: string) {
@@ -551,152 +677,233 @@ export async function disableLinkedAccountTx(tx: DbClient, employeeId: string) {
   await revokeAccountArtifactsTx(tx, account.id, now);
 }
 
-export async function findAuthAccountByEmail(email: string, database: DbClient = db) {
+export async function findAuthAccountByEmail(
+  email: string,
+  database: DbClient = db,
+) {
   return database.query.authAccounts.findFirst({
     where: eq(authAccounts.email, normalizeEmail(email)),
   });
 }
 
-export async function findEmployeeClaimByEmail(email: string, database: DbClient = db) {
+export async function findAuthLoginAccountByEmail(email: string) {
   const normalizedEmail = normalizeEmail(email);
 
-  const [record] = await database
+  const [record] = await db
     .select({
+      id: authAccounts.id,
       employeeId: employees.id,
+      email: authAccounts.email,
+      passwordHash: authAccounts.passwordHash,
+      status: authAccounts.status,
+      mustSetPassword: authAccounts.mustSetPassword,
       employeeNo: employees.employeeNo,
-      firstName: employees.firstName,
       lastName: employees.lastName,
       confidentialityLevel: employeesGeneralInfo.confidentialityLevel,
-      email: employeesOtherReferences.email,
-      deletedAt: employees.deletedAt,
-      accountId: authAccounts.id,
+      employeeDeletedAt: employees.deletedAt,
     })
-    .from(employees)
-    .innerJoin(
-      employeesOtherReferences,
-      eq(employees.id, employeesOtherReferences.employeeId),
-    )
+    .from(authAccounts)
+    .innerJoin(employees, eq(authAccounts.employeeId, employees.id))
     .leftJoin(employeesGeneralInfo, eq(employees.id, employeesGeneralInfo.employeeId))
-    .leftJoin(authAccounts, eq(authAccounts.employeeId, employees.id))
-    .where(
-      and(
-        isNull(employees.deletedAt),
-        isNull(employeesOtherReferences.deletedAt),
-        sql`LOWER(${employeesOtherReferences.email}) = ${normalizedEmail}`,
-      ),
-    )
+    .where(sql`lower(${authAccounts.email}) = ${normalizedEmail}`)
     .limit(1);
 
   return record ?? null;
 }
 
-export async function verifyOnboardingOtp(email: string, otp: string) {
-  const account = await findAuthAccountByEmail(email);
-  if (!account) {
-    return { account: null, error: "The code is invalid or expired." };
-  }
-
-  const now = new Date();
-  const otpRecord = await db.query.authEmailOtps.findFirst({
-    where: and(
-      eq(authEmailOtps.accountId, account.id),
-      eq(authEmailOtps.purpose, "Onboarding"),
-      isNull(authEmailOtps.consumedAt),
-    ),
-    orderBy: [desc(authEmailOtps.createdAt)],
-  });
-
-  if (!otpRecord || otpRecord.expiresAt <= now) {
-    return { account: null, error: "The code is invalid or expired." };
-  }
-
-  if (otpRecord.attemptCount >= otpRecord.maxAttempts) {
-    return { account: null, error: "This code has expired. Request a new one." };
-  }
-
-  if (otpRecord.otpHash !== hashValue(otp)) {
-    const nextAttempts = otpRecord.attemptCount + 1;
-    await db
-      .update(authEmailOtps)
-      .set({
-        attemptCount: nextAttempts,
-        consumedAt: nextAttempts >= otpRecord.maxAttempts ? now : otpRecord.consumedAt,
-      })
-      .where(eq(authEmailOtps.id, otpRecord.id));
-
-    return { account: null, error: "The code is invalid or expired." };
-  }
-
-  await db
-    .update(authEmailOtps)
-    .set({ consumedAt: now })
-    .where(eq(authEmailOtps.id, otpRecord.id));
-
-  return { account, error: null };
-}
-
-async function createPasswordSetupTokenTx(tx: DbClient, accountId: string) {
-  await acquireAccountLifecycleLockTx(tx);
+export async function createPasswordSetupToken(accountId: string) {
   const rawToken = createOpaqueToken(24);
   const now = new Date();
   const expiresAt = addMinutes(now, authConfig.setupTtlMinutes);
 
-  const current = await getAccountAccessStateTx(tx, accountId);
-  if (current.employeeDeletedAt || current.account.status !== "Active"
-    || !getAppRoleForGroups(current.groupKeys)) {
-    throw new Error("This account is no longer eligible for password setup.");
-  }
-  await tx
-    .delete(authPasswordSetupTokens)
-    .where(eq(authPasswordSetupTokens.accountId, accountId));
+  await db.transaction(async (tx) => {
+    await tx.execute(sql`
+      select ${authAccounts.id}
+      from ${authAccounts}
+      where ${authAccounts.id} = ${accountId}
+      for update
+    `);
+    const account = await tx.query.authAccounts.findFirst({
+      where: eq(authAccounts.id, accountId),
+      columns: { employeeId: true },
+    });
+    if (!account) throw new Error("Account not found.");
+    await tx
+      .delete(authPasswordSetupTokens)
+      .where(eq(authPasswordSetupTokens.accountId, accountId));
 
-  await tx.insert(authPasswordSetupTokens).values({
-    accountId,
-    tokenHash: hashValue(rawToken),
-    expiresAt,
+    await tx.insert(authPasswordSetupTokens).values({
+      accountId,
+      tokenHash: hashValue(rawToken),
+      expiresAt,
+    });
+    await tx.insert(adminAuditEvents).values({
+      actorUserId: accountId,
+      entityType: "auth_account",
+      entityId: accountId,
+      subjectEmployeeId: account.employeeId,
+      action: "account.password_setup_token_issued",
+      metadata: { purpose: "password_setup" },
+    });
   });
-  return rawToken;
-}
 
-export async function createPasswordSetupToken(accountId: string) {
-  return db.transaction((tx) => createPasswordSetupTokenTx(tx, accountId));
+  return rawToken;
 }
 
 export async function consumePasswordSetupToken(
   email: string,
   rawToken: string,
-  tx: DbClient,
 ) {
-  await acquireAccountLifecycleLockTx(tx);
-  const account = await findAuthAccountByEmail(email, tx);
+  const account = await findAuthAccountByEmail(email);
   if (!account) {
     return { account: null, error: "The password setup link is invalid or expired." };
   }
 
-  const current = await getAccountAccessStateTx(tx, account.id);
-  if (current.employeeDeletedAt
-    || (account.status !== "Active" && account.status !== "PendingSetup")) {
-    return { account: null, error: "The password setup link is invalid or expired." };
-  }
-
   const now = new Date();
-  // Consume within the same transaction as the password change. RETURNING and
-  // the unused/expiry predicates make a repeated token fail even under races.
-  const [tokenRecord] = await tx.update(authPasswordSetupTokens)
-    .set({ usedAt: now })
-    .where(and(
+  const tokenRecord = await db.query.authPasswordSetupTokens.findFirst({
+    where: and(
       eq(authPasswordSetupTokens.accountId, account.id),
       eq(authPasswordSetupTokens.tokenHash, hashValue(rawToken)),
       isNull(authPasswordSetupTokens.usedAt),
       gt(authPasswordSetupTokens.expiresAt, now),
-    ))
-    .returning({ id: authPasswordSetupTokens.id });
+    ),
+    orderBy: [desc(authPasswordSetupTokens.createdAt)],
+  });
 
   if (!tokenRecord) {
     return { account: null, error: "The password setup link is invalid or expired." };
   }
 
+  await db
+    .update(authPasswordSetupTokens)
+    .set({ usedAt: now })
+    .where(eq(authPasswordSetupTokens.id, tokenRecord.id));
+
   return { account, error: null };
+}
+
+export async function completePasswordSetup(args: {
+  email: string;
+  rawToken: string;
+  passwordHash: string;
+  now?: Date;
+}) {
+  const normalizedEmail = normalizeEmail(args.email);
+  const now = args.now ?? new Date();
+
+  return db.transaction(async (tx) => {
+    const [candidate] = await tx
+      .select({ id: authAccounts.id })
+      .from(authAccounts)
+      .where(sql`lower(${authAccounts.email}) = ${normalizedEmail}`)
+      .limit(1);
+    if (!candidate) {
+      return {
+        account: null,
+        error: "The password setup link is invalid or expired.",
+      };
+    }
+
+    await tx.execute(sql`
+      select ${authAccounts.id}
+      from ${authAccounts}
+      where ${authAccounts.id} = ${candidate.id}
+      for update
+    `);
+    const account = await tx.query.authAccounts.findFirst({
+      where: eq(authAccounts.id, candidate.id),
+    });
+    if (!account || account.status === "Disabled" || account.status === "Locked") {
+      return {
+        account: null,
+        error: "The password setup link is invalid or expired.",
+      };
+    }
+
+    const tokenRecord = await tx.query.authPasswordSetupTokens.findFirst({
+      where: and(
+        eq(authPasswordSetupTokens.accountId, account.id),
+        eq(authPasswordSetupTokens.tokenHash, hashValue(args.rawToken)),
+        isNull(authPasswordSetupTokens.usedAt),
+        gt(authPasswordSetupTokens.expiresAt, now),
+      ),
+      orderBy: [desc(authPasswordSetupTokens.createdAt)],
+    });
+    if (!tokenRecord) {
+      return {
+        account: null,
+        error: "The password setup link is invalid or expired.",
+      };
+    }
+
+    const consumed = await tx
+      .update(authPasswordSetupTokens)
+      .set({ usedAt: now })
+      .where(
+        and(
+          eq(authPasswordSetupTokens.id, tokenRecord.id),
+          isNull(authPasswordSetupTokens.usedAt),
+        ),
+      )
+      .returning({ id: authPasswordSetupTokens.id });
+    if (consumed.length !== 1) {
+      return {
+        account: null,
+        error: "The password setup link is invalid or expired.",
+      };
+    }
+
+    await tx
+      .update(authAccounts)
+      .set({
+        passwordHash: args.passwordHash,
+        status: "Active",
+        mustSetPassword: false,
+        lastLoginAt: now,
+        updatedAt: now,
+      })
+      .where(eq(authAccounts.id, account.id));
+    await tx
+      .delete(authPasswordSetupTokens)
+      .where(eq(authPasswordSetupTokens.accountId, account.id));
+    await tx
+      .update(authTemporaryPasswordReveals)
+      .set({ revealedAt: now })
+      .where(
+        and(
+          eq(authTemporaryPasswordReveals.accountId, account.id),
+          isNull(authTemporaryPasswordReveals.revealedAt),
+        ),
+      );
+    await tx
+      .update(authSessions)
+      .set({ revokedAt: now })
+      .where(
+        and(
+          eq(authSessions.accountId, account.id),
+          isNull(authSessions.revokedAt),
+        ),
+      );
+    await tx.insert(adminAuditEvents).values({
+      actorUserId: account.id,
+      entityType: "auth_account",
+      entityId: account.id,
+      subjectEmployeeId: account.employeeId,
+      action: "account.sessions_revoked",
+      metadata: { reason: "password_activation" },
+    });
+    await tx.insert(adminAuditEvents).values({
+      actorUserId: account.id,
+      entityType: "auth_account",
+      entityId: account.id,
+      subjectEmployeeId: account.employeeId,
+      action: "account.activated",
+      beforeSnapshot: { status: account.status },
+      afterSnapshot: { status: "Active", mustSetPassword: false },
+    });
+
+    return { account, error: null };
+  });
 }
 
 export async function createAdminInvite(args: {
@@ -798,7 +1005,50 @@ export async function listAdminInvites() {
     .orderBy(desc(authAdminInvites.createdAt));
 }
 
-export async function listAccountAccessRows() {
+export async function listAccountAccessRows(options?: {
+  page?: number;
+  pageSize?: number;
+  search?: string;
+  status?: "PendingSetup" | "Active" | "Locked" | "Disabled";
+}) {
+  const page = Math.max(1, options?.page ?? 1);
+  const pageSize = Math.min(50, Math.max(1, options?.pageSize ?? 50));
+  const search = options?.search?.trim();
+  const filters = [isNull(employees.deletedAt)];
+
+  if (options?.status) filters.push(eq(authAccounts.status, options.status));
+  if (search) {
+    const searchFilter = or(
+      ilike(authAccounts.email, `%${search}%`),
+      ilike(employees.employeeNo, `%${search}%`),
+      ilike(employees.firstName, `%${search}%`),
+      ilike(employees.lastName, `%${search}%`),
+    );
+    if (searchFilter) filters.push(searchFilter);
+  }
+
+  const baseFrom = db
+    .select({ accountId: authAccounts.id })
+    .from(authAccounts)
+    .innerJoin(employees, eq(authAccounts.employeeId, employees.id));
+  const [countRows, accountIdRows] = await Promise.all([
+    db
+      .select({ count: sql<number>`count(*)` })
+      .from(authAccounts)
+      .innerJoin(employees, eq(authAccounts.employeeId, employees.id))
+      .where(and(...filters)),
+    baseFrom
+      .where(and(...filters))
+      .orderBy(desc(authAccounts.createdAt), desc(authAccounts.id))
+      .limit(pageSize)
+      .offset((page - 1) * pageSize),
+  ]);
+  const accountIds = accountIdRows.map((row) => row.accountId);
+  const total = Number(countRows[0]?.count ?? 0);
+  if (accountIds.length === 0) {
+    return { data: [], total, page, pageSize };
+  }
+
   const rows = await db
     .select({
       accountId: authAccounts.id,
@@ -835,7 +1085,7 @@ export async function listAccountAccessRows() {
       eq(authManagerDepartments.accountId, authAccounts.id),
     )
     .leftJoin(department, eq(authManagerDepartments.departmentId, department.id))
-    .where(isNull(employees.deletedAt))
+    .where(and(isNull(employees.deletedAt), inArray(authAccounts.id, accountIds)))
     .orderBy(desc(authAccounts.createdAt));
 
   const grouped = new Map<
@@ -904,7 +1154,7 @@ export async function listAccountAccessRows() {
     grouped.set(row.accountId, existing);
   }
 
-  return [...grouped.values()].map((row) => {
+  const data = [...grouped.values()].map((row) => {
     const groupKeys = withFallbackGroup(row.groupKeys, row.confidentialityLevel);
     const groupNames =
       row.groupNames.length > 0
@@ -917,6 +1167,12 @@ export async function listAccountAccessRows() {
       groupNames,
     };
   });
+
+  data.sort(
+    (left, right) =>
+      accountIds.indexOf(left.accountId) - accountIds.indexOf(right.accountId),
+  );
+  return { data, total, page, pageSize };
 }
 
 export async function listAdminAccounts() {
@@ -963,4 +1219,4 @@ export async function revokeAdminInvite(id: string) {
     );
 }
 
-export { getRedirectForRole, issueOnboardingOtp };
+export { getRedirectForRole };

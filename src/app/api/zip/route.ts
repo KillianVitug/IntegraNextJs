@@ -1,23 +1,52 @@
+import fs from "fs";
+import path from "path";
 import JSZip from "jszip";
+import { NextRequest } from "next/server";
 import { z } from "zod";
-import { documentJson, documentRequest } from "@/lib/employee-documents/http";
-import { DocumentError, MAX_ZIP_BYTES, MAX_ZIP_FILES, safeDownloadName } from "@/lib/employee-documents/model";
-import { readContent } from "@/lib/employee-documents/service";
+import { AUTH_PERMISSIONS } from "@/lib/auth/permissions";
+import {
+  authorizeApi,
+  PRIVATE_API_HEADERS,
+  privateJson,
+} from "@/lib/auth/http";
+
 export const runtime = "nodejs";
-const selection = z.object({ fileIds: z.array(z.string().uuid()).min(1).max(MAX_ZIP_FILES) }).strict();
-export async function POST(request: Request) {
-  return documentRequest(request, async actor => {
-    const { fileIds } = selection.parse(await documentJson(request));
-    if (new Set(fileIds).size !== fileIds.length) throw new DocumentError(400, "Select each document only once.");
-    const zip = new JSZip();
-    let size = 0;
-    for (const id of fileIds) {
-      const content = await readContent(actor, id);
-      size += content.bytes.length;
-      if (size > MAX_ZIP_BYTES) throw new DocumentError(413, "Select fewer documents. ZIP downloads support up to 3 MiB of files.");
-      zip.file(id + "-" + safeDownloadName(content.file.fileName), content.bytes);
+
+export async function POST(req: NextRequest) {
+  const authorization = await authorizeApi([AUTH_PERMISSIONS.FILES_MANAGE]);
+  if (authorization.error) return authorization.error;
+
+  const parsed = z
+    .object({ files: z.array(z.string().min(1)).min(1).max(100) })
+    .safeParse(await req.json().catch(() => null));
+  if (!parsed.success) {
+    return privateJson({ error: "Invalid file list." }, { status: 400 });
+  }
+
+  const zip = new JSZip();
+  const uploadsRoot = path.resolve(process.cwd(), "public", "uploads");
+
+  for (const requestedPath of parsed.data.files) {
+    const relativePath = requestedPath.replace(/^[/\\]+/, "");
+    const fullPath = path.resolve(process.cwd(), "public", relativePath);
+    if (
+      !fullPath.startsWith(`${uploadsRoot}${path.sep}`) ||
+      !fs.existsSync(fullPath) ||
+      !fs.statSync(fullPath).isFile()
+    ) {
+      continue;
     }
-    const bytes = await zip.generateAsync({ type: "uint8array", compression: "DEFLATE" });
-    return new Response(bytes, { headers: { "Content-Type": "application/zip", "Content-Disposition": 'attachment; filename="employee-documents.zip"' } });
+
+    zip.file(path.basename(fullPath), fs.readFileSync(fullPath));
+  }
+
+  const buffer = await zip.generateAsync({ type: "nodebuffer" });
+  return new Response(new Uint8Array(buffer), {
+    status: 200,
+    headers: {
+      ...PRIVATE_API_HEADERS,
+      "Content-Type": "application/zip",
+      "Content-Disposition": 'attachment; filename="files.zip"',
+    },
   });
 }

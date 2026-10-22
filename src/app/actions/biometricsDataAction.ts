@@ -18,6 +18,7 @@ import {
 } from "@/db/schema";
 import { actionClient } from "@/lib/safe-action";
 import { requireAdminActor } from "@/lib/admin";
+import { AUTH_PERMISSIONS } from "@/lib/auth/permissions";
 
 const BIOMETRICS_DATA_PATH = "/constants/dataMenu/biometricsData";
 const DELETE_SELECTED_PERIOD_CONFIRMATION =
@@ -274,7 +275,7 @@ export async function getBiometricsDataPageData(input?: {
 }
 
 export const revertBiometricsImportBatchAction = actionClient
-  .metadata({ actionName: "revertBiometricsImportBatch" })
+  .metadata({ actionName: "revertBiometricsImportBatch", permission: AUTH_PERMISSIONS.ATTENDANCE_MANAGE })
   .schema(z.object({ batchId: z.string().uuid() }))
   .action(async ({ parsedInput }) => {
     const result = await revertAttendanceImportBatchAction(parsedInput.batchId);
@@ -285,7 +286,7 @@ export const revertBiometricsImportBatchAction = actionClient
   });
 
 export const deleteBiometricsImportsForPeriodAction = actionClient
-  .metadata({ actionName: "deleteBiometricsImportsForPeriod" })
+  .metadata({ actionName: "deleteBiometricsImportsForPeriod", permission: AUTH_PERMISSIONS.ATTENDANCE_MANAGE })
   .schema(
     z.object({
       payrollPeriodId: z.string().uuid(),

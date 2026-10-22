@@ -1,6 +1,5 @@
 const DEFAULT_SESSION_COOKIE_NAME = "integra_session";
 const DEFAULT_SESSION_TTL_DAYS = 30;
-const DEFAULT_OTP_TTL_MINUTES = 10;
 const DEFAULT_SETUP_TTL_MINUTES = 15;
 const DEFAULT_TEMP_PASSWORD_REVEAL_TTL_DAYS = 7;
 const PLACEHOLDER_PREFIXES = ["REPLACE_WITH_", "CHANGE_ME_", "<"];
@@ -64,10 +63,6 @@ export const authConfig = {
   sessionTtlDays: parseInteger(
     process.env.AUTH_SESSION_TTL_DAYS,
     DEFAULT_SESSION_TTL_DAYS,
-  ),
-  otpTtlMinutes: parseInteger(
-    process.env.AUTH_OTP_TTL_MINUTES,
-    DEFAULT_OTP_TTL_MINUTES,
   ),
   setupTtlMinutes: parseInteger(
     process.env.AUTH_SETUP_TTL_MINUTES,

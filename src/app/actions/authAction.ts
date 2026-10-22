@@ -2,32 +2,28 @@
 
 import { revalidatePath } from "next/cache";
 import { redirect, unstable_rethrow } from "next/navigation";
-import { and, eq, isNull } from "drizzle-orm";
+import { and, eq, isNull, sql } from "drizzle-orm";
 import { z, ZodError } from "zod";
 import { db } from "@/db";
 import {
+  authAccountPermissionGroups,
   authAccounts,
+  authPermissionGroups,
   authSessions,
-  authTemporaryPasswordReveals,
+  employees,
   employeesGeneralInfo,
 } from "@/db/schema";
 import {
-  createTemporaryPassword,
-  encryptSecret,
   hashPassword,
-  normalizeEmail,
+  verifyPassword,
 } from "@/lib/auth/crypto";
-import { authConfig, getTempPasswordRevealKey } from "@/lib/auth/config";
 import type { AuthActionState } from "@/lib/auth/action-state";
 import {
-  consumePasswordSetupToken,
+  completePasswordSetup,
   createPasswordSetupToken,
-  createSessionTx,
-  setCreatedSessionCookie,
-  signInWithPassword,
-  assignDefaultAccountGroupTx,
+  createSession,
   findAuthAccountByEmail,
-  findEmployeeClaimByEmail,
+  findAuthLoginAccountByEmail,
   getRoleForAccount,
   getRedirectForRole,
   logout,
@@ -41,84 +37,29 @@ import {
   AUTH_GROUP_KEYS,
   AUTH_PERMISSIONS,
   type AuthGroupKey,
+  isAuthGroupKey,
 } from "@/lib/auth/permissions";
 import { upsertAdminAccountWithTemporaryPassword } from "@/lib/auth/bootstrap";
-import {
-  acquireAccountLifecycleLockTx,
-  assertAccountAccessManagerTx,
-  assertNotRemovingLastSystemAdminTx,
-  getAccountAccessStateTx,
-} from "@/lib/auth/lifecycle";
+import { provisionEmployeeAccount } from "@/lib/auth/employeeProvisioning";
+import { requirePhase1Success } from "@/lib/phase1/mutationResult";
+import { resetAccountWithTemporaryPassword } from "@/lib/auth/temporaryPassword";
+import { verifyEmployeeInitialPassword } from "@/lib/auth/employeeInitialPassword";
 
 type DbExecutor = Pick<typeof db, "select" | "insert" | "update" | "delete">;
 
-const claimEmployeeAccountSchema = z.object({
-  email: z.string().trim().email("Enter a valid email address."),
+const provisionEmployeeLoginSchema = z.object({
+  employeeId: z.string().uuid(),
 });
 
-const resetAccountPasswordSchema = z
-  .object({
-    accountId: z.string().uuid(),
-    tempPassword: z
-      .string()
-      .min(5, "Use at least 5 characters for the temporary password."),
-    confirmTempPassword: z.string(),
-  })
-  .refine((values) => values.tempPassword === values.confirmTempPassword, {
-    path: ["confirmTempPassword"],
-    message: "The temporary passwords do not match.",
-  });
-
-type TemporaryPasswordPurpose = "employee_claim" | "admin_reset";
-
-function addDays(date: Date, days: number) {
-  return new Date(date.getTime() + days * 24 * 60 * 60_000);
-}
-
-function getTempPasswordRevealExpiresAt(now = new Date()) {
-  return addDays(now, authConfig.tempPasswordRevealTtlDays);
-}
-
-async function createTemporaryPasswordRevealTx(args: {
-  tx: DbExecutor;
-  accountId: string;
-  purpose: TemporaryPasswordPurpose;
-  now?: Date;
-}) {
-  const now = args.now ?? new Date();
-  const tempPassword = createTemporaryPassword();
-  const passwordHash = await hashPassword(tempPassword);
-  const encrypted = encryptSecret(tempPassword, getTempPasswordRevealKey());
-
-  await args.tx
-    .update(authTemporaryPasswordReveals)
-    .set({ revealedAt: now })
-    .where(
-      and(
-        eq(authTemporaryPasswordReveals.accountId, args.accountId),
-        isNull(authTemporaryPasswordReveals.revealedAt),
-      ),
-    );
-
-  await args.tx.insert(authTemporaryPasswordReveals).values({
-    accountId: args.accountId,
-    encryptedPassword: encrypted.encryptedValue,
-    iv: encrypted.iv,
-    authTag: encrypted.authTag,
-    purpose: args.purpose,
-    expiresAt: getTempPasswordRevealExpiresAt(now),
-  });
-
-  return passwordHash;
-}
+const resetAccountPasswordSchema = z.object({
+  accountId: z.string().uuid(),
+});
 
 const setPasswordSchema = z
   .object({
     email: z.string().trim().email("Enter a valid email address."),
     setupToken: z.string().trim().min(10, "The setup token is invalid."),
-    password: z
-      .string()
-      .min(5, "Use at least 5 characters for the permanent password."),
+    password: z.string(),
     confirmPassword: z.string(),
   })
   .refine((values) => values.password === values.confirmPassword, {
@@ -192,133 +133,26 @@ function formDataWithDepartmentIds(formData: FormData) {
   };
 }
 
-export async function claimEmployeeAccountAction(
-  _previousState: AuthActionState,
+export async function provisionEmployeeLoginAction(
   formData: FormData,
-): Promise<AuthActionState> {
-  try {
-    const values = claimEmployeeAccountSchema.parse(formDataToValues(formData));
-    const normalizedEmail = normalizeEmail(values.email);
-    const genericClaimMessage =
-      "If the email is eligible, the account claim has been submitted. A System Admin can provide the temporary password from Users & access.";
+): Promise<void> {
+  const actor = await requirePermission(
+    AUTH_PERMISSIONS.EMPLOYEE_ONBOARDING_MANAGE,
+  );
+  const { employeeId } = provisionEmployeeLoginSchema.parse(
+    formDataToValues(formData),
+  );
 
-    await db.transaction(async (tx) => {
-      await acquireAccountLifecycleLockTx(tx);
-      const employee = await findEmployeeClaimByEmail(normalizedEmail, tx);
-      if (!employee || employee.confidentialityLevel !== "Rank and File") return;
-      const existingAccount = employee.accountId
-        ? await tx.query.authAccounts.findFirst({ where: eq(authAccounts.id, employee.accountId) })
-        : null;
-      if (existingAccount) {
-        const role = await getRoleForAccount(existingAccount.id, tx);
-        if (role !== "EMPLOYEE" || existingAccount.status !== "Active"
-          || !existingAccount.mustSetPassword) return;
-      }
-      const now = new Date();
-      if (existingAccount) {
-        const passwordHash = await createTemporaryPasswordRevealTx({
-          tx,
-          accountId: existingAccount.id,
-          purpose: "employee_claim",
-          now,
-        });
+  requirePhase1Success(
+    await provisionEmployeeAccount({
+      employeeId,
+      actorAccountId: actor.accountId,
+    }),
+  );
 
-        await tx
-          .update(authAccounts)
-          .set({
-            email: normalizedEmail,
-            passwordHash,
-            status: "Active",
-            mustSetPassword: true,
-            lastLoginAt: null,
-            updatedAt: now,
-          })
-          .where(eq(authAccounts.id, existingAccount.id));
-
-        await revokeAccountArtifactsTx(tx, existingAccount.id, now);
-        await assignDefaultAccountGroupTx(
-          tx,
-          existingAccount.id,
-          employee.confidentialityLevel,
-        );
-
-        await recordAdminAuditEvent({
-          actorUserId: existingAccount.id,
-          entityType: "auth_account",
-          entityId: existingAccount.id,
-          action: "employee_account_claim_temp_password_generated",
-          details: {
-            email: normalizedEmail,
-            source: "claim_existing_pending",
-          },
-          database: tx,
-        });
-
-        return;
-      }
-
-      const [createdAccount] = await tx
-        .insert(authAccounts)
-        .values({
-          employeeId: employee.employeeId,
-          email: normalizedEmail,
-          status: "Active",
-          mustSetPassword: true,
-        })
-        .returning({ id: authAccounts.id });
-
-      const passwordHash = await createTemporaryPasswordRevealTx({
-        tx,
-        accountId: createdAccount.id,
-        purpose: "employee_claim",
-        now,
-      });
-
-      await tx
-        .update(authAccounts)
-        .set({
-          passwordHash,
-          updatedAt: now,
-        })
-        .where(eq(authAccounts.id, createdAccount.id));
-
-      await assignDefaultAccountGroupTx(
-        tx,
-        createdAccount.id,
-        employee.confidentialityLevel,
-      );
-
-      await recordAdminAuditEvent({
-        actorUserId: createdAccount.id,
-        entityType: "auth_account",
-        entityId: createdAccount.id,
-        action: "employee_account_claim_created",
-        details: {
-          email: normalizedEmail,
-          source: "claim_new",
-        },
-        database: tx,
-      });
-    });
-
-    return {
-      status: "success",
-      message: genericClaimMessage,
-    };
-  } catch (error) {
-    if (error instanceof ZodError) {
-      return buildValidationState(error);
-    }
-
-    console.error(error);
-    return {
-      status: "error",
-      message: "We could not submit the account claim right now.",
-    };
-  }
+  revalidatePath("/employeeReadiness");
+  revalidatePath("/access-management");
 }
-
-export const registerEmployeeAction = claimEmployeeAccountAction;
 
 export async function setPasswordAction(
   _previousState: AuthActionState,
@@ -326,45 +160,53 @@ export async function setPasswordAction(
 ): Promise<AuthActionState> {
   try {
     const values = setPasswordSchema.parse(formDataToValues(formData));
+    const account = await findAuthAccountByEmail(values.email);
+    if (!account) {
+      return {
+        status: "error",
+        message: "The password setup link is invalid or expired.",
+      };
+    }
+
+    const role = await getRoleForAccount(account.id);
+
+    if (!role) {
+      return {
+        status: "error",
+        message: "This account is not linked to a valid application role.",
+      };
+    }
+
+    const minimumLength = role === "EMPLOYEE" ? 6 : 12;
+    if (values.password.length < minimumLength) {
+      return {
+        status: "error",
+        message: "Check the highlighted fields and try again.",
+        fieldErrors: {
+          password: [
+            `Use at least ${minimumLength} characters for the permanent password.`,
+          ],
+        },
+      };
+    }
+
     const passwordHash = await hashPassword(values.password);
-    const result = await db.transaction(async (tx) => {
-      const tokenResult = await consumePasswordSetupToken(values.email, values.setupToken, tx);
-      if (!tokenResult.account || tokenResult.error) return null;
-      const accountId = tokenResult.account.id;
-      const role = await getRoleForAccount(accountId, tx);
-      if (!role) throw new Error("This account is not linked to a valid application role.");
-      const now = new Date();
-      await tx
-        .update(authAccounts)
-        .set({
-          passwordHash,
-          status: "Active",
-          mustSetPassword: false,
-          lastLoginAt: now,
-          updatedAt: now,
-        })
-        .where(eq(authAccounts.id, accountId));
 
-      await revokeAccountArtifactsTx(tx, accountId, now);
-      await tx
-        .update(authTemporaryPasswordReveals)
-        .set({ revealedAt: now })
-        .where(
-          and(
-            eq(authTemporaryPasswordReveals.accountId, accountId),
-            isNull(authTemporaryPasswordReveals.revealedAt),
-          ),
-        );
-      const session = await createSessionTx(tx, accountId, passwordHash);
-      return { role, session };
+    const completed = await completePasswordSetup({
+      email: values.email,
+      rawToken: values.setupToken,
+      passwordHash,
     });
+    if (!completed.account || completed.error) {
+      return {
+        status: "error",
+        message:
+          completed.error ?? "The password setup link is invalid or expired.",
+      };
+    }
 
-    if (!result) return {
-      status: "error",
-      message: "The password setup link is invalid or expired.",
-    };
-    await setCreatedSessionCookie(result.session);
-    redirect(getRedirectForRole(result.role));
+    await createSession(completed.account.id);
+    redirect(getRedirectForRole(role));
   } catch (error) {
     unstable_rethrow(error);
 
@@ -386,27 +228,103 @@ export async function passwordLoginAction(
 ): Promise<AuthActionState> {
   try {
     const values = passwordLoginSchema.parse(formDataToValues(formData));
-    const result = await signInWithPassword(values.email, values.password);
-    if (!result) {
+    const account = await findAuthLoginAccountByEmail(values.email);
+
+    if (
+      !account ||
+      account.employeeDeletedAt ||
+      account.status === "Locked" ||
+      account.status === "Disabled"
+    ) {
       return {
         status: "error",
         message: "Invalid email or password.",
       };
     }
 
-    if (result.setupToken) {
+    const role = await getRoleForAccount(account.id);
+    if (!role) {
+      return {
+        status: "error",
+        message: "Invalid email or password.",
+      };
+    }
+
+    if (account.status === "PendingSetup") {
+      const isEligibleEmployee =
+        account.mustSetPassword &&
+        role === "EMPLOYEE" &&
+        account.confidentialityLevel === "Rank and File";
+      const isValidInitialPassword =
+        isEligibleEmployee &&
+        verifyEmployeeInitialPassword({
+          password: values.password,
+          lastName: account.lastName,
+          employeeNo: account.employeeNo,
+        });
+
+      if (!isValidInitialPassword) {
+        return {
+          status: "error",
+          message: "Invalid email or password.",
+        };
+      }
+
+      const setupToken = await createPasswordSetupToken(account.id);
+      return {
+        status: "success",
+        message: "Initial password accepted. Set your permanent password to continue.",
+        passwordSetup: {
+          email: account.email,
+          token: setupToken,
+          minimumLength: 6,
+        },
+      };
+    }
+
+    if (account.status !== "Active" || !account.passwordHash) {
+      return {
+        status: "error",
+        message: "Invalid email or password.",
+      };
+    }
+
+    const isValidPassword = await verifyPassword(
+      values.password,
+      account.passwordHash,
+    );
+
+    if (!isValidPassword) {
+      return {
+        status: "error",
+        message: "Invalid email or password.",
+      };
+    }
+
+    if (account.mustSetPassword) {
+      const setupToken = await createPasswordSetupToken(account.id);
+
       return {
         status: "success",
         message:
           "Temporary password accepted. Set your permanent password to continue.",
         passwordSetup: {
-          email: result.email,
-          token: result.setupToken,
+          email: account.email,
+          token: setupToken,
+          minimumLength: role === "EMPLOYEE" ? 6 : 12,
         },
       };
     }
 
-    redirect(getRedirectForRole(result.role));
+    await db
+      .update(authAccounts)
+      .set({
+        lastLoginAt: new Date(),
+      })
+      .where(eq(authAccounts.id, account.id));
+
+    await createSession(account.id);
+    redirect(getRedirectForRole(role));
   } catch (error) {
     unstable_rethrow(error);
 
@@ -443,35 +361,41 @@ export async function createAdminAccountAction(
     }
     const confidentialityLevel = getConfidentialityForAdminGroup(values.groupKey);
 
-    const result = await db.transaction(async (tx) => {
-      await acquireAccountLifecycleLockTx(tx);
-      await assertAccountAccessManagerTx(tx, actor);
-      const result = await upsertAdminAccountWithTemporaryPassword({
-        email: values.email,
-        level: confidentialityLevel,
-        firstName: values.firstName || undefined,
-        lastName: values.lastName || undefined,
-        tempPassword: values.tempPassword,
+    const result = await upsertAdminAccountWithTemporaryPassword({
+      email: values.email,
+      level: confidentialityLevel,
+      firstName: values.firstName || undefined,
+      lastName: values.lastName || undefined,
+      tempPassword: values.tempPassword,
+    });
+
+    const account = await findAuthAccountByEmail(result.email);
+    if (!account) {
+      throw new Error("Created account could not be loaded.");
+    }
+
+    await db.transaction(async (tx) => {
+      await setAccountGroupsTx(tx, account.id, [values.groupKey]);
+      await setManagerDepartmentsTx(
+        tx,
+        account.id,
+        values.groupKey === AUTH_GROUP_KEYS.MANAGER ? values.departmentIds : [],
+      );
+    });
+
+    await recordAdminAuditEvent({
+      actorUserId: actor.accountId,
+      entityType: "auth_account",
+      entityId: result.employeeId,
+      action: "admin_account_upsert",
+      details: {
+        email: result.email,
+        source: result.source,
         groupKey: values.groupKey,
-        departmentIds: values.groupKey === AUTH_GROUP_KEYS.MANAGER ? values.departmentIds : [],
-      }, tx);
-      await recordAdminAuditEvent({
-        actorUserId: actor.accountId,
-        entityType: "auth_account",
-        entityId: result.employeeId,
-        action: "admin_account_upsert",
-        details: {
-          email: result.email,
-          source: result.source,
-          groupKey: values.groupKey,
-          confidentialityLevel,
-          accountStatus: result.accountStatus,
-          managerDepartmentIds:
-            values.groupKey === AUTH_GROUP_KEYS.MANAGER ? values.departmentIds : [],
-        },
-        database: tx,
-      });
-      return result;
+        confidentialityLevel,
+        managerDepartmentIds:
+          values.groupKey === AUTH_GROUP_KEYS.MANAGER ? values.departmentIds : [],
+      },
     });
 
     revalidatePath("/access-management");
@@ -481,9 +405,7 @@ export async function createAdminAccountAction(
       message:
         result.source === "created-new"
           ? "Access account created. Share the temporary password securely."
-          : result.accountStatus === "Active"
-            ? "Access account updated. Share the temporary password securely."
-            : `Access account updated. Its ${result.accountStatus} status is unchanged; activate it separately when appropriate.`,
+          : "Access account updated. Share the temporary password securely.",
     };
   } catch (error) {
     if (error instanceof ZodError) {
@@ -502,6 +424,96 @@ export async function createAdminAccountAction(
       status: "error",
       message: "We could not create the admin account right now.",
     };
+  }
+}
+
+async function getAccountGroupKeys(accountId: string, database: DbExecutor = db) {
+  const rows = await database
+    .select({
+      key: authPermissionGroups.key,
+    })
+    .from(authAccountPermissionGroups)
+    .innerJoin(
+      authPermissionGroups,
+      eq(authAccountPermissionGroups.groupId, authPermissionGroups.id),
+    )
+    .where(eq(authAccountPermissionGroups.accountId, accountId));
+
+  return rows
+    .map((row: { key: string }) => row.key)
+    .filter(isAuthGroupKey);
+}
+
+async function getAccountStatus(accountId: string, database: DbExecutor = db) {
+  const [account] = await database
+    .select({
+      status: authAccounts.status,
+    })
+    .from(authAccounts)
+    .where(eq(authAccounts.id, accountId))
+    .limit(1);
+
+  if (!account) {
+    throw new Error("Account not found.");
+  }
+
+  return account.status as "PendingSetup" | "Active" | "Locked" | "Disabled";
+}
+
+async function countActiveSystemAdmins(database: DbExecutor = db) {
+  const [record] = await database
+    .select({
+      count: sql<number>`count(distinct ${authAccounts.id})::int`,
+    })
+    .from(authAccounts)
+    .innerJoin(employees, eq(authAccounts.employeeId, employees.id))
+    .innerJoin(
+      authAccountPermissionGroups,
+      eq(authAccountPermissionGroups.accountId, authAccounts.id),
+    )
+    .innerJoin(
+      authPermissionGroups,
+      eq(authAccountPermissionGroups.groupId, authPermissionGroups.id),
+    )
+    .where(
+      and(
+        eq(authAccounts.status, "Active"),
+        isNull(employees.deletedAt),
+        eq(authPermissionGroups.key, AUTH_GROUP_KEYS.SYSTEM_ADMIN),
+      ),
+    );
+
+  return Number(record?.count ?? 0);
+}
+
+async function assertNotRemovingLastSystemAdmin(args: {
+  accountId: string;
+  database: DbExecutor;
+  nextGroupKey?: AuthGroupKey;
+  nextStatus?: "Active" | "Locked" | "Disabled";
+}) {
+  const [currentStatus, currentGroupKeys, activeSystemAdminCount] =
+    await Promise.all([
+      getAccountStatus(args.accountId, args.database),
+      getAccountGroupKeys(args.accountId, args.database),
+      countActiveSystemAdmins(args.database),
+    ]);
+
+  const isActiveSystemAdmin =
+    currentStatus === "Active" &&
+    currentGroupKeys.includes(AUTH_GROUP_KEYS.SYSTEM_ADMIN);
+  const removesSystemAdminGroup =
+    args.nextGroupKey != null &&
+    args.nextGroupKey !== AUTH_GROUP_KEYS.SYSTEM_ADMIN;
+  const removesActiveStatus =
+    args.nextStatus != null && args.nextStatus !== "Active";
+
+  if (
+    isActiveSystemAdmin &&
+    activeSystemAdminCount <= 1 &&
+    (removesSystemAdminGroup || removesActiveStatus)
+  ) {
+    throw new Error("At least one active System Admin account is required.");
   }
 }
 
@@ -525,15 +537,13 @@ export async function updateAccountGroupAction(formData: FormData) {
           : "Rank and File";
 
   await db.transaction(async (tx) => {
-    await acquireAccountLifecycleLockTx(tx);
-    await assertAccountAccessManagerTx(tx, actor);
-    await assertNotRemovingLastSystemAdminTx({
+    await assertNotRemovingLastSystemAdmin({
       accountId: values.accountId,
-      tx,
+      database: tx,
       nextGroupKey: groupKey,
     });
 
-    const previousGroups = (await getAccountAccessStateTx(tx, values.accountId)).groupKeys;
+    const previousGroups = await getAccountGroupKeys(values.accountId, tx);
     await setAccountGroupsTx(tx, values.accountId, [groupKey]);
     await setManagerDepartmentsTx(
       tx,
@@ -591,19 +601,13 @@ export async function updateAccountStatusAction(formData: FormData) {
   const now = new Date();
 
   await db.transaction(async (tx) => {
-    await acquireAccountLifecycleLockTx(tx);
-    await assertAccountAccessManagerTx(tx, actor);
-    await assertNotRemovingLastSystemAdminTx({
+    await assertNotRemovingLastSystemAdmin({
       accountId: values.accountId,
-      tx,
+      database: tx,
       nextStatus: values.status,
     });
 
-    const current = await getAccountAccessStateTx(tx, values.accountId);
-    if (values.status === "Active" && current.employeeDeletedAt) {
-      throw new Error("An archived employee account cannot be activated.");
-    }
-    const previousStatus = current.account.status;
+    const previousStatus = await getAccountStatus(values.accountId, tx);
 
     await tx
       .update(authAccounts)
@@ -633,42 +637,37 @@ export async function updateAccountStatusAction(formData: FormData) {
   revalidatePath("/access-management");
 }
 
-export async function resetAccountPasswordAction(formData: FormData) {
-  const actor = await requirePermission(AUTH_PERMISSIONS.ACCESS_MANAGE);
-  const values = resetAccountPasswordSchema.parse(formDataToValues(formData));
-  const passwordHash = await hashPassword(values.tempPassword);
-  const now = new Date();
-
-  await db.transaction(async (tx) => {
-    await acquireAccountLifecycleLockTx(tx);
-    await assertAccountAccessManagerTx(tx, actor);
-    const current = await getAccountAccessStateTx(tx, values.accountId);
-    await tx
-      .update(authAccounts)
-      .set({
-        passwordHash,
-        mustSetPassword: true,
-        lastLoginAt: null,
-        updatedAt: now,
-      })
-      .where(eq(authAccounts.id, values.accountId));
-
-    await revokeAccountArtifactsTx(tx, values.accountId, now);
-
-    await recordAdminAuditEvent({
-      actorUserId: actor.accountId,
-      entityType: "auth_account",
-      entityId: values.accountId,
-      action: "account_password_reset",
-      details: {
-        method: "temporary_password",
-        accountStatus: current.account.status,
-      },
-      database: tx,
+export async function resetAccountPasswordAction(
+  _previousState: AuthActionState,
+  formData: FormData,
+): Promise<AuthActionState> {
+  try {
+    const actor = await requirePermission(AUTH_PERMISSIONS.ACCESS_MANAGE);
+    const values = resetAccountPasswordSchema.parse(formDataToValues(formData));
+    const reset = await resetAccountWithTemporaryPassword({
+      accountId: values.accountId,
+      actorAccountId: actor.accountId,
+      purpose: "admin_reset",
     });
-  });
+    const generated = requirePhase1Success(reset);
 
-  revalidatePath("/access-management");
+    revalidatePath("/access-management");
+    return {
+      status: "success",
+      message: "Temporary password generated. Copy it now; it will not be shown again.",
+      temporaryPasswordReveal: {
+        accountId: values.accountId,
+        password: generated.temporaryPassword,
+      },
+    };
+  } catch (error) {
+    if (error instanceof ZodError) return buildValidationState(error);
+    console.error(error);
+    return {
+      status: "error",
+      message: "Unable to generate the temporary password.",
+    };
+  }
 }
 
 export async function revokeAccountSessionsAction(formData: FormData) {
@@ -677,8 +676,6 @@ export async function revokeAccountSessionsAction(formData: FormData) {
   const now = new Date();
 
   await db.transaction(async (tx) => {
-    await acquireAccountLifecycleLockTx(tx);
-    await assertAccountAccessManagerTx(tx, actor);
     await tx
       .update(authSessions)
       .set({ revokedAt: now })

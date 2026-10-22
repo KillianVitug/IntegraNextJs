@@ -3,7 +3,6 @@ import {
   createDecipheriv,
   createHash,
   randomBytes,
-  randomInt,
   timingSafeEqual,
 } from "node:crypto";
 import { argon2id } from "@noble/hashes/argon2";
@@ -25,10 +24,6 @@ export function normalizeOptionalEmail(email: string | null | undefined) {
 
 export function hashValue(value: string) {
   return createHash("sha256").update(value).digest("hex");
-}
-
-export function createOtpCode() {
-  return randomInt(0, 1_000_000).toString().padStart(6, "0");
 }
 
 export function createOpaqueToken(bytes = 32) {
