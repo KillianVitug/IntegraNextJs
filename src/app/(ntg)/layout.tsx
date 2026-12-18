@@ -3,6 +3,10 @@ import { PageShell } from '@/components/layout/page-layout';
 import { requireAdmin } from '@/lib/auth/server';
 import { connection } from 'next/server';
 
+// Child pages can start database reads before the layout awaits the session.
+// Keep the entire authenticated admin tree out of static generation.
+export const dynamic = 'force-dynamic';
+
 export default async function AdminLayout({
   children,
 }: {
