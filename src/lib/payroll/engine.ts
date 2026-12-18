@@ -1,4 +1,4 @@
-import { dailyRoster, savedBranches, selectDailyBranches, verifyBranchRun, dailyProtection } from "./dailyBranches";
+import { dailyBranchRunsInstalled, dailyRoster, savedBranches, selectDailyBranches, verifyBranchRun, dailyProtection } from "./dailyBranches";
 import { findComputeReceipt, recordComputeReceipt, validateComputeRequest } from "./computeReceipt";
 import { loadShortfallBalances, assertShortfallRecoveryCurrent, assertShortfallReversal } from "./shortfalls";
 import { allocateShortfallRecovery, recoveryLine, SHORTFALL_POLICY } from "./shortfallModel";
@@ -3482,8 +3482,7 @@ export async function createOrRecomputePayrollRun(
     // transitions. An earlier calculation must not overwrite a newer input save.
     const scope=options.branchIds ? await selectDailyBranches(payrollPeriodId,options.branchIds,tx) : undefined;
     if(scope){
-      const check=await tx.execute(sql`select to_regclass('public.daily_payroll_posting_claims') is not null as installed`);
-      if(!check.rows[0]?.installed) throw new PayrollValidationError("Install the Daily branch payroll migration before computing.");
+      if(!await dailyBranchRunsInstalled(tx)) throw new PayrollValidationError("Install the Daily branch payroll migration before computing.");
       if((await dailyProtection(tx,payrollPeriodId)).whole) throw new PayrollValidationError("This period already has a company-wide posting.");
       const readyIds=new Set(preflight.employeeReadiness.map(e=>e.employeeId));
       if(readyIds.size!==Object.keys(scope.assignments).length || Object.keys(scope.assignments).some(id=>!readyIds.has(id))) throw new PayrollValidationError("Employee assignments changed. Run readiness again.");

@@ -34,3 +34,9 @@ npm run verify:attendance-scheduler
 ```
 
 The PGlite checks calculate and post fictional runs, including a transfer, a held employee in a later branch, duplicate protection, payslip records, a reversal draft, zero pay and a due Monthly run. The separate phone test verifies unposted attendance updates with a posted branch. The automated Chromium fixture clicks the actual picker with simulated options, searches, applies selections and opens remaining branches at 390 and 1024 px. Review images are under test-results/daily-branches. These are not physical phone, production throughput, live bank or full authenticated journey tests.
+
+## 18 December 2026 application compatibility
+
+The payroll page enables branch selection only when the claims table, unique active-run index and enabled claims trigger exist. The engine checks again inside the calculation transaction. Before 0132 the page explicitly identifies company-wide Daily processing. A scoped request fails instead of silently expanding its roster. This allows a code-only deployment without authorizing migration or branch posting.
+
+The isolated verifyDailyBranches.ts fixture passed with --before-0132 (all four fictional employees included, scoped request denied) and without it (branch processing, including the disabled trigger check). No live payroll was calculated. Company-wide and branch filters are product behavior. Pay rates, rounding, employment coverage and more favorable terms are unchanged. The [Labor Code, Article 103](https://lawphil.net/statutes/presdecs/pd1974/pd_442_1974.html) timing reference was rechecked on 18 December 2026. Neither workflow changes applicable payment deadlines.

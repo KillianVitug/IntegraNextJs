@@ -13,7 +13,7 @@ async function main(){
   const moduleId=require.resolve("@/db");
   assert.ok(!require.cache[moduleId]);
   require.cache[moduleId]={id:moduleId,filename:moduleId,loaded:true,exports:{db:transactional}} as NodeModule;
-  const { selectDailyBranches, dailyRoster, dailyProtection, normalizeBranches, savedBranches } = await import("@/lib/payroll/dailyBranches");
+  const { dailyBranchRunsInstalled, selectDailyBranches, dailyRoster, dailyProtection, normalizeBranches, savedBranches } = await import("@/lib/payroll/dailyBranches");
   const { createOrRecomputePayrollRun, transitionPayrollRunStatus } = await import("@/lib/payroll/engine");
   const { lockEditableAttendancePeriod } = await import("@/lib/payroll/attendanceFinancialRefresh");
   const { findComputeReceipt } = await import("@/lib/payroll/computeReceipt");
@@ -22,7 +22,7 @@ async function main(){
     await ensurePayrollFoundationData();
     await d.update(s.statutoryRuleVersions).set({status:"Published"});
     await pg.exec(await readFile("src/db/migrations/0124_payroll_groups.sql","utf8"));
-    await pg.exec(await readFile("src/db/migrations/0132_daily_branch_runs.sql","utf8"));
+    assert.equal(await dailyBranchRunsInstalled(client),false);
     const periodId=randomUUID(), actor=randomUUID();
     const ids=Array.from({length:4},()=>randomUUID());
     await d.insert(s.payrollPeriods).values({id:periodId,code:"BRANCH-TEST",payrollTerms:"Semi-Monthly",cycle:"A",year:2026,month:9,startDate:"2026-09-01",endDate:"2026-09-15",nominalPayDate:"2026-09-15",adjustedPayDate:"2026-09-15"});
@@ -32,6 +32,20 @@ async function main(){
     await d.insert(s.employeesSalary).values(ids.map(employeeId=>({employeeId,dailyRate:"1000"})));
     await d.insert(s.attendanceDailySummaries).values(ids.slice(0,3).map(employeeId=>({employeeId,attendanceDate:"2026-09-02",scheduledMinutes:480,workedMinutes:480,regularMinutes:480,firstInAt:new Date("2026-09-02T08:00Z"),lastOutAt:new Date("2026-09-02T17:00Z")})));
     assert.deepEqual(normalizeBranches([2,1,1]),[1,2]);
+    if (process.argv.includes("--before-0132")) {
+      await assert.rejects(createOrRecomputePayrollRun(periodId,actor,{branchIds:[1],payrollGroup:"Daily"}),/Install the Daily branch/);
+      const run=await createOrRecomputePayrollRun(periodId,actor,{payrollGroup:"Daily",requestId:randomUUID()});
+      assert.ok(run);
+      assert.deepEqual(run.employees.map(row=>row.employeeId).sort(),[...ids].sort());
+      assert.equal(savedBranches(run.inputSnapshot),undefined);
+      console.log("PASS pre-0132 company-wide Daily calculation and scoped request rejection");
+      return;
+    }
+    await pg.exec(await readFile("src/db/migrations/0132_daily_branch_runs.sql","utf8"));
+    assert.equal(await dailyBranchRunsInstalled(client),true);
+    await pg.exec("alter table payroll_runs disable trigger claim_daily_payroll");
+    assert.equal(await dailyBranchRunsInstalled(client),false);
+    await pg.exec("alter table payroll_runs enable trigger claim_daily_payroll");
     assert.throws(()=>normalizeBranches([]));
     await assert.rejects(selectDailyBranches(periodId,[9],client));
     const request={periodId,requestId:randomUUID(),group:"Daily" as const,bypass:false,branchIds:[1,2]};

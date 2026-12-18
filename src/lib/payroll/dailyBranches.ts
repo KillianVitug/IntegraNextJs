@@ -6,6 +6,18 @@ import { isPayrollEligibleEmploymentStatus } from "@/lib/employmentStatus";
 import { payrollGroup } from "./payrollGroupModel";
 import { PayrollValidationError } from "./validation";
 
+export async function dailyBranchRunsInstalled(database: DbClient = db) {
+  const result = await database.execute(sql`
+    select to_regclass('public.daily_payroll_posting_claims') is not null
+      and exists (select from pg_index where indexrelid=to_regclass('public.uq_daily_open_regular')
+        and indrelid='public.payroll_runs'::regclass and indisvalid and indisunique)
+      and exists (select from pg_trigger where tgrelid='public.payroll_runs'::regclass
+        and tgname='claim_daily_payroll' and tgenabled in ('O','A')
+        and tgfoid=to_regprocedure('public.claim_daily_payroll_posting()')) as installed
+  `);
+  return result.rows[0]?.installed === true;
+}
+
 export type BranchScope = {
   ids: number[];
   branches: {id:number; name:string; code:string|null}[];

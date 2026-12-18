@@ -1,4 +1,5 @@
 import { requireAdminActor } from "@/lib/admin";
+import { dailyBranchRunsInstalled } from "@/lib/payroll/dailyBranches";
 import {
   isValidPayrollYear,
   loadPayrollAccountCodeEmployees,
@@ -63,6 +64,7 @@ export async function renderPayrollWorkspacePage({
       <PayrollWorkspace
         key={payrollGroup}
         payrollGroup={payrollGroup}
+        branchRunsEnabled={!embedded && activeSection === "run" && payrollGroup === "Daily" && await dailyBranchRunsInstalled()}
         attendanceEnabled={process.env.ATTENDANCE_SOURCE_ENABLED === "true"}
         activeSection={activeSection}
         embedded={embedded}

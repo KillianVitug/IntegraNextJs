@@ -160,6 +160,7 @@ import {
 import { PayrollPageHeader } from "./PayrollPageNav";
 
 type Props = {
+  branchRunsEnabled?: boolean;
   embedded?: boolean;
   payrollGroup?: "Daily" | "Monthly";
   attendanceEnabled?: boolean;
@@ -2986,6 +2987,7 @@ function getAdjacentEmployeeIds<T extends { employeeId: string }>(
 }
 
 export function PayrollWorkspace({
+  branchRunsEnabled = false,
   attendanceEnabled = false,
   payrollGroup = "Daily",
   activeSection,
@@ -3219,7 +3221,7 @@ export function PayrollWorkspace({
 
   const periods = workspaceSnapshot.periods;
   const selectedPeriodId = workspaceSnapshot.selectedPeriodId;
-  const branchMode=activeSection==="run" && payrollGroup==="Daily" && !embedded;
+  const branchMode=branchRunsEnabled && activeSection==="run" && payrollGroup==="Daily" && !embedded;
   const branches=useDailyBranches(branchMode?selectedPeriodId:null,workspaceSnapshot.selectedRun);
   const branchKey=branchMode ? branches.ids.join(",") : undefined;
   const selectedRun = branchMode && branches.newRun ? null : workspaceSnapshot.selectedRun;
@@ -7929,6 +7931,8 @@ export function PayrollWorkspace({
         </Card>}
       {!embedded && activeSection !== "settings" && <section aria-labelledby="payroll-context-title" className="space-y-3 rounded-xl border bg-muted/20 p-3 sm:p-4"><div><h2 id="payroll-context-title" className="font-semibold">Payroll context</h2><p className="text-xs text-muted-foreground">These selections control every amount and employee shown below.</p></div><div className={branchMode?"flex flex-col gap-3 lg:flex-row lg:items-start":"flex flex-col gap-3 sm:flex-row sm:items-end"}><label className="text-sm sm:w-32">Year<Input className="mt-1" type="number" value={yearInput} onChange={event => setYearInput(event.target.value)} /></label><Button className={branchMode?"lg:mt-6 lg:min-h-11":undefined} variant="outline" onClick={handleOpenYear} disabled={isNavigating}>Open year</Button><label className="min-w-0 flex-1 text-sm">Payroll period<select className="mt-1 block min-h-11 w-full rounded-md border bg-background p-2" value={selectedPeriodKey ?? ""} onChange={event => replaceQueryParams({ periodId: event.target.value, runId: null })}><option value="">Select period</option>{periods.map(period => <option key={period.id} value={period.id}>{period.code} · {period.startDate} – {period.endDate}</option>)}</select></label>
       {branchMode && <DailyBranchPicker key={selectedPeriodKey} model={branches} busy={isNavigating||actionState!==null}/>}
+      {!branchRunsEnabled && activeSection==="run" && payrollGroup==="Daily" &&
+        <p className="text-sm">Company-wide Daily payroll. Branch selection is unavailable.</p>}
       </div>{branchMode && selectedRun && <p className="text-sm">Saved run #{selectedRun.runNumber} / {selectedRun.branchLabel || "All branches"} / {selectedRun.status}. Amounts below belong to this saved run.</p>}</section>}
       {activeSection === "run" && <Card><CardHeader className="pb-3"><CardTitle>Run progress</CardTitle>
           <CardDescription>
