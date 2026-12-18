@@ -1,3 +1,4 @@
+import { coversEmployee } from "./dailyBranches";
 import "server-only";
 import { and, eq, inArray, sql } from "drizzle-orm";
 import { db, type DbClient } from "@/db";
@@ -29,7 +30,7 @@ export async function attendanceBatchCompletion(periodId: string, batchId: strin
   const periods = await database.select().from(payrollPeriods).where(inArray(payrollPeriods.id,affectedPeriodIds));
   if(periods.length!==affectedPeriodIds.length)throw new PayrollValidationError("An affected payroll period is unavailable. The decision is saved; inspect its history before retrying.");
   const posted = await database.select().from(payrollRuns).where(and(inArray(payrollRuns.payrollPeriodId,affectedPeriodIds),eq(payrollRuns.status,"Posted")));
-  const adjustmentPeriodIds = periods.filter(p=>p.status!=="Open"||posted.some(r=>r.payrollPeriodId===p.id&&r.inputSnapshot?.payrollGroup!=="Monthly")).map(p=>p.id);
+  const adjustmentPeriodIds = periods.filter(p=>p.status!=="Open"||posted.some(r=>r.payrollPeriodId===p.id&&r.inputSnapshot?.payrollGroup!=="Monthly"&&plans.some(plan=>planIds.includes(plan.id)&&coversEmployee(r.inputSnapshot,plan.employeeId)))).map(p=>p.id);
   const pendingPeriodIds:string[]=[];
   for(const affected of affectedPeriodIds.filter(id=>!adjustmentPeriodIds.includes(id))){
     try { await assertAttendanceSourceReady(affected, database); }

@@ -1,8 +1,9 @@
+import { hasDtrAccessColumn } from "@/lib/auth/dtrAccessSchema";
 import "server-only";
 import { and, asc, desc, eq, gte, inArray, isNull, lte, or, sql } from "drizzle-orm";
 import { z } from "zod";
 import { db } from "@/db";
-import { department, employeeAttendanceDayMetricOverrides, employeeAttendanceDayStatusOverrides, employeeDailyOvertimeOverrides, employeeShiftAssignments, employeeWeeklyShiftPatterns, employees, employeesGeneralInfo, employeesLeaveRecords, employeesTimekeeping, leaveTypes, payrollPeriods, shiftTableBreaks } from "@/db/schema";
+import { authAccounts, department, employeeAttendanceDayMetricOverrides, employeeAttendanceDayStatusOverrides, employeeDailyOvertimeOverrides, employeeShiftAssignments, employeeWeeklyShiftPatterns, employees, employeesGeneralInfo, employeesLeaveRecords, employeesTimekeeping, leaveTypes, payrollPeriods, shiftTableBreaks } from "@/db/schema";
 import { attendanceResolutions, attendanceSourceEvents, attendanceSourceMappings } from "@/db/attendanceSourceSchema";
 import { workTreatments } from "@/db/attendanceWorkbenchSchema";
 import { getManagerDepartmentIds, requireManager } from "@/lib/auth/server";
@@ -67,7 +68,9 @@ export async function readManagerAttendanceOverview(actor: { accountId: string; 
     if (input.periodId && !period) throw new ManagerOverviewError("The selected period is unavailable. Choose another period.");
     const periods = [...new Map([...past, ...future, ...requested].map(row => [row.id, row])).values()].sort((a, b) => b.startDate.localeCompare(a.startDate));
     const asOfDate = input.asOfDate ?? (period && period.endDate < yesterday ? period.endDate : yesterday);
-    const base: ManagerAttendanceOverview = { departments, departmentId, periods, period, asOfDate, today, generatedAt: now.toISOString(),
+    const [account] = await tx.select({employeeId:authAccounts.employeeId,allowed: await hasDtrAccessColumn(tx) ? authAccounts.canManageDtrCorrections : sql<boolean>`false`}).from(authAccounts)
+      .where(and(eq(authAccounts.id,actor.accountId),eq(authAccounts.status,"Active")));
+    const base: ManagerAttendanceOverview = { canManageDtrCorrections:account?.allowed === true, departments, departmentId, periods, period, asOfDate, today, generatedAt: now.toISOString(),
       freshness: { state: "unknown", lastSourceSeenAt: null, message: "Delivery completeness is unverified. Missing attendance may still be awaiting delivery or matching." },
       employees: [], ...summarizeManagerAttendance([]), scopeNotice };
     if (!departmentId || !period) {
@@ -153,9 +156,13 @@ export async function readManagerAttendanceOverview(actor: { accountId: string; 
         const leaveCoverage: ManagerLeaveCoverage = !dayLeaves.length ? "none" : partial ? "partial-day" : leaveDays.some(detail => detail.dayPart === "FullDay" && Number(detail.quantity) >= 1) ? "full-day" : "unverified";
         const confirmedSchedule = schedule.overrideAssignment?.confirmedSchedule;
         const scheduledRestWork = confirmedSchedule?.kind === "shift" && confirmedSchedule.designatedRestDay === true;
-        return projectManagerAttendanceDay(canonical, { today, asOfDate, now }, schedule.shiftWindow, Boolean(metricOverride && [metricOverride.lateMinutes, metricOverride.undertimeMinutes, metricOverride.overtimeMinutes].some(value => value != null)), leaveCoverage, scheduledRestWork);
+        const projected = projectManagerAttendanceDay(canonical, { today, asOfDate, now }, schedule.shiftWindow, Boolean(metricOverride && [metricOverride.lateMinutes, metricOverride.undertimeMinutes, metricOverride.overtimeMinutes].some(value => value != null)), leaveCoverage, scheduledRestWork);
+        if ((manualStatus === "Absent" || (!manualStatus && decision?.absenceDay === day.attendanceDate))
+            && !projected.approvedLeave && !projected.isRestDay && projected.scheduleConfigured && !attendance.lateConflict && !projected.workedMinutes && !projected.punches.some(p=>p.included || p.state==="pending"))
+          projected.markedAbsent = true;
+        return projected;
       });
-      return { employeeId: employee.id, employeeNo: employee.employeeNo, name: [employee.firstName, employee.middleName, employee.lastName].filter(Boolean).join(" "), actionDays: days.filter(day => day.needsAction).length, days };
+      return { isSelf: account?.employeeId === employee.id, employeeId: employee.id, employeeNo: employee.employeeNo, name: [employee.firstName, employee.middleName, employee.lastName].filter(Boolean).join(" "), actionDays: days.filter(day => day.needsAction).length, days };
     });
     return { ...base, employees: resultEmployees, ...summarizeManagerAttendance(resultEmployees),
       freshness: observed[0] ? { state: "observed", lastSourceSeenAt: observed[0].at.toISOString(), message: "Last source observation for this selection. It does not confirm every phone has delivered or every identity is matched." } : base.freshness,

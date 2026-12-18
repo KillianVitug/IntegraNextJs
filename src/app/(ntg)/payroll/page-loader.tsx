@@ -58,7 +58,7 @@ export async function renderPayrollWorkspacePage({
 
   return (
     <>
-      {!embedded && <PayrollWorkspaceNav activeSection={activeSection} context={{year:String(selectedYear),periodId:snapshot.selectedPeriodId??undefined,group:payrollGroup,runId:snapshot.selectedRun?.id}}/>}
+      {!embedded && <PayrollWorkspaceNav activeSection={activeSection} context={{year:String(selectedYear),periodId:snapshot.selectedPeriodId??undefined,group:payrollGroup,runId:snapshot.selectedRun?.id}} variant="workshop"/>}
       {!embedded && activeSection === "run" && snapshot.selectedPeriodId&&<PayrollGroups periodId={snapshot.selectedPeriodId} year={selectedYear} group={payrollGroup}/>}
       <PayrollWorkspace
         key={payrollGroup}

@@ -1,7 +1,8 @@
 import { and, gte, lte, asc } from "drizzle-orm";
 import { db } from "@/db";
 import { payrollPeriods } from "@/db/schema";
-import { attendanceSourceEnabled, syncAttendanceSourcePeriod } from "@/lib/payroll/attendanceSourceSync";
+import { syncPhoneDtr } from "@/lib/payroll/phoneDtr";
+import { attendanceSourceEnabled } from "@/lib/payroll/attendanceSourceSync";
 import { runAttendanceSchedule } from "@/lib/payroll/attendanceSourceScheduler";
 import { attendanceSchedulerActorAuthorized } from "@/lib/payroll/attendanceSourceActor";
 import { manilaWallTime, sourceDayOffset } from "@/lib/payroll/attendanceSourceClient";
@@ -25,7 +26,7 @@ function run(request: Request, secret: string, enabled: boolean) {
         .orderBy(asc(payrollPeriods.startDate)).limit(25);
       return periods.map(period => period.id);
     },
-    syncPeriod: syncAttendanceSourcePeriod,
+    syncPeriod: syncPhoneDtr,
   });
 }
 export async function POST(request: Request) {

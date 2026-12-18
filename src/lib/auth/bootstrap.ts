@@ -1,3 +1,4 @@
+import { accountInsertTable } from "@/lib/auth/dtrAccessSchema";
 import { and, eq, inArray, isNull, sql } from "drizzle-orm";
 import { db, type DbClient } from "../../db";
 import {
@@ -46,6 +47,7 @@ export type BootstrapFirstAdminResult = {
 
 async function findAuthAccountByEmail(email: string) {
   return db.query.authAccounts.findFirst({
+    columns: { canManageDtrCorrections: false },
     where: eq(authAccounts.email, normalizeEmail(email)),
   });
 }
@@ -205,6 +207,7 @@ export async function upsertAdminAccountWithTemporaryPassword(
 
       const existingAccount = existingEmployee.accountId
         ? await tx.query.authAccounts.findFirst({
+            columns: { canManageDtrCorrections: false },
             where: eq(authAccounts.id, existingEmployee.accountId),
           })
         : null;
@@ -226,7 +229,7 @@ export async function upsertAdminAccountWithTemporaryPassword(
         await assignDefaultAccountGroupTx(tx, existingAccount.id, confidentialityLevel);
       } else {
         const [createdAccount] = await tx
-          .insert(authAccounts)
+          .insert(accountInsertTable)
           .values({
             employeeId: existingEmployee.employeeId,
             email: normalizedEmail,
@@ -273,7 +276,7 @@ export async function upsertAdminAccountWithTemporaryPassword(
     });
 
     const [createdAccount] = await tx
-      .insert(authAccounts)
+      .insert(accountInsertTable)
       .values({
         employeeId: employee.id,
         email: normalizedEmail,

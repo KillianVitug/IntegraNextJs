@@ -39,9 +39,9 @@ export function PaymentReview({runId, status, onGenerated}: {runId: string; stat
   }
   const unassignedCount = review?.rows.filter(row => Number(row.netPay) > 0 && !row.paymentMode).length ?? 0;
   const canPrepare = ["Approved", "Posted"].includes(status) && (!unassignedCount || !!unassignedMode) && !!review;
-  return <section aria-labelledby="payment-review-title" className="min-w-0 space-y-3 rounded-lg border p-4">
-    <h2 id="payment-review-title" className="text-lg font-semibold">Payment review</h2>
-    <p className="text-sm text-muted-foreground">Review downloads are available before approval. Preparing a list does not transfer money. A bank-specific upload format must be confirmed with your bank.</p>
+  return <section aria-labelledby="payment-review-title" className="min-w-0 space-y-4 rounded-xl border bg-card p-4 shadow-sm sm:p-5">
+    <div><h2 id="payment-review-title" className="text-lg font-semibold">Preview and payment review</h2>
+    <p className="mt-1 text-sm text-muted-foreground">Download previews before approval, then prepare final payment lists only after checking recipients and the selected run. Preparing or downloading a list does not transfer money.</p></div>
     {error && <div ref={errorRef} tabIndex={-1} role="alert" className="rounded border border-red-400 p-3 text-sm"><p>{error}</p><Button variant="outline" onClick={() => setRetry(value => value + 1)} disabled={!!busy}>Refresh status</Button></div>}
     {!review ? <p role="status">Loading payment review…</p> : <>
       <div className="grid grid-cols-2 gap-3 text-sm md:grid-cols-4">
@@ -62,14 +62,16 @@ export function PaymentReview({runId, status, onGenerated}: {runId: string; stat
           <option value="">Choose payment method</option><option value="Bank">Bank</option><option value="Cash">Cash</option>
         </select><span className="text-xs text-muted-foreground">Applies to this output; employee profiles are unchanged. Existing Bank/Cash assignments are respected.</span>
       </label>}
-      <div className="flex flex-wrap gap-2">
+      <div className="space-y-2 rounded-lg border p-3"><div><h3 className="text-sm font-semibold">Preview downloads</h3><p className="text-xs text-muted-foreground">Use these files to review the payroll register and employee statements. Downloads do not change payroll.</p></div><div className="flex flex-wrap gap-2">
         <PayrollDownloadLink url={`/api/payroll/output?runId=${runId}&format=register`}>Download register CSV</PayrollDownloadLink>
         <PayrollDownloadLink url={`/api/payroll/output?runId=${runId}&format=payslips`}>Download {status === "Posted" ? "payslips" : "preview payslips"} PDF</PayrollDownloadLink>
+      </div></div>
+      <div className="space-y-2 rounded-lg border p-3"><div><h3 className="text-sm font-semibold">Prepare payment lists</h3><p className="text-xs text-muted-foreground">Available only for approved or posted runs. Confirm any bank-specific upload format with the bank before using it.</p></div><div className="flex flex-wrap gap-2">
         {(["Bank", "Cash"] as const).map(mode => <Button key={mode} disabled={!!busy || !canPrepare} onClick={() => void action(mode, async () => {
           const batch = await (mode === "Bank" ? generateBankBatchAction : generateCashBatchAction)(runId, unassignedMode || undefined);
           setPrepared(batch); await onGenerated();
         })}>Prepare {mode.toLowerCase()} payment list</Button>)}
-      </div>
+      </div></div>
       {!["Approved", "Posted"].includes(status) && <p className="text-sm">Approve this run to prepare its final payment list.</p>}
       {busy && <p role="status" className="text-sm">Working on {busy}…</p>}
       {prepared?.artifactId && <div role="status" className="space-y-2 rounded border p-3 text-sm"><p>Prepared {prepared.employeeCount} payments totaling {money(Number(prepared.totalNetPay))}.</p><PayrollDownloadLink url={`/api/payroll/output?runId=${runId}&format=payment&artifactId=${prepared.artifactId}`}>Download payment list CSV</PayrollDownloadLink></div>}

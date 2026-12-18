@@ -165,11 +165,12 @@ export default function AccountCodeTable({
   }, [safeAccountCode]); // eslint-disable-line react-hooks/exhaustive-deps
 
   if (!safeAccountCode.length) {
-    return <p className="text-center text-muted-foreground mt-4">No Account Codes found.</p>;
+    return <section aria-labelledby="account-code-list-title" className="rounded-xl border border-dashed bg-card p-6 text-center"><h2 id="account-code-list-title" className="text-lg font-semibold">Saved account codes</h2><p className="mt-2 text-sm text-muted-foreground">No account codes found. Use the form above to add the first definition.</p></section>;
   }
 
   return (
-    <div className="mt-6 flex flex-col gap-4">
+    <section aria-labelledby="account-code-list-title" className="mt-2 flex flex-col gap-4 rounded-xl border bg-card p-4 shadow-sm sm:p-5">
+      <div><h2 id="account-code-list-title" className="text-lg font-semibold">Saved account codes</h2><p className="mt-1 text-sm text-muted-foreground">Select a row to edit it above. Rates are displayed exactly as configured, up to four decimal places.</p></div>
       <div className="rounded-lg overflow-hidden border border-border">
         <Table className="border">
           <TableHeader>
@@ -245,6 +246,6 @@ export default function AccountCodeTable({
           </Button>
         </div>
       </div>
-    </div>
+    </section>
   );
 }

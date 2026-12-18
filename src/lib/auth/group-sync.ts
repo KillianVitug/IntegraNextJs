@@ -1,18 +1,21 @@
+import { hasDtrAccessColumn } from "@/lib/auth/dtrAccessSchema";
 import { eq, inArray } from "drizzle-orm";
 import type { db } from "@/db";
 import {
+  authAccounts,
   authAccountPermissionGroups,
   authManagerDepartments,
   authPermissionGroups,
 } from "@/db/schema";
 import {
+  AUTH_GROUP_KEYS,
   AUTH_GROUPS,
   type AuthGroupKey,
   getDefaultGroupForConfidentialityLevel,
 } from "@/lib/auth/permissions";
 
 type ConfidentialityLevel = "Rank and File" | "Supervisory" | "Managerial" | null;
-type DbExecutor = Pick<typeof db, "select" | "insert" | "delete">;
+type DbExecutor = Pick<typeof db, "select" | "insert" | "delete" | "update">;
 
 export async function ensureDefaultPermissionGroupsTx(tx: DbExecutor) {
   for (const group of Object.values(AUTH_GROUPS)) {
@@ -39,6 +42,7 @@ export async function setAccountGroupsTx(
   tx: DbExecutor,
   accountId: string,
   groupKeys: AuthGroupKey[],
+  canManageDtrCorrections?: boolean,
 ) {
   await ensureDefaultPermissionGroupsTx(tx);
 
@@ -58,6 +62,19 @@ export async function setAccountGroupsTx(
     throw new Error("One or more access groups do not exist.");
   }
 
+  const manager = uniqueGroupKeys.length === 1 && uniqueGroupKeys[0] === AUTH_GROUP_KEYS.MANAGER;
+  let previousDtrAccess = false;
+  const updateAccess = !manager || canManageDtrCorrections !== undefined;
+  if (updateAccess && await hasDtrAccessColumn(tx)) {
+    const [previous] = await tx.select({ enabled: authAccounts.canManageDtrCorrections })
+      .from(authAccounts).where(eq(authAccounts.id, accountId)).for("update");
+    previousDtrAccess = previous.enabled;
+    await tx.update(authAccounts).set({canManageDtrCorrections:manager && canManageDtrCorrections === true})
+      .where(eq(authAccounts.id,accountId));
+  } else if (manager && canManageDtrCorrections) {
+    throw new Error("Manager DTR access requires database migration 0131.");
+  }
+
   await tx
     .delete(authAccountPermissionGroups)
     .where(eq(authAccountPermissionGroups.accountId, accountId));
@@ -70,6 +87,7 @@ export async function setAccountGroupsTx(
       })),
     );
   }
+  return previousDtrAccess;
 }
 
 export async function setManagerDepartmentsTx(

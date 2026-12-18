@@ -1,3 +1,4 @@
+import { accountInsertTable } from "@/lib/auth/dtrAccessSchema";
 import { createHash } from "node:crypto";
 import { and, asc, eq, isNull, sql } from "drizzle-orm";
 import { z } from "zod";
@@ -145,7 +146,7 @@ export async function mutateEmployeeAccountAccess(actor: Actor, rawInput: Employ
       const [owner] = await tx.select({ id: authAccounts.id }).from(authAccounts)
         .where(sql`lower(${authAccounts.email}) = ${email}`).limit(1);
       if (owner) throw new EmployeeAccessError("This email is already used by another login. Correct the employee email before creating access.");
-      const [created] = await tx.insert(authAccounts).values({
+      const [created] = await tx.insert(accountInsertTable).values({
         employeeId: input.employeeId, email, passwordHash: passwordHash!, status: "Active", mustSetPassword: true,
       }).returning({ id: authAccounts.id });
       accountId = created.id;

@@ -1,5 +1,6 @@
 "use server";
 
+import { hasDtrAccessColumn } from "@/lib/auth/dtrAccessSchema";
 import { revalidatePath } from "next/cache";
 import { redirect, unstable_rethrow } from "next/navigation";
 import { and, eq, isNull, sql } from "drizzle-orm";
@@ -76,6 +77,7 @@ const adminAccountSchema = z
   .object({
     email: z.string().trim().email("Enter a valid email address."),
     groupKey: z.enum(["SYSTEM_ADMIN", "HR_ADMIN", "MANAGER"]),
+    canManageDtrCorrections: z.enum(["on","off"]).default("off"),
     departmentIds: z.array(z.coerce.number().int().positive()).default([]),
     firstName: z.string().trim(),
     lastName: z.string().trim(),
@@ -100,6 +102,7 @@ const accountIdSchema = z.object({
 const accountGroupSchema = z.object({
   accountId: z.string().uuid(),
   groupKey: z.enum(["SYSTEM_ADMIN", "HR_ADMIN", "MANAGER", "EMPLOYEE"]),
+  canManageDtrCorrections: z.enum(["on","off"]).default("off"),
   departmentIds: z.array(z.coerce.number().int().positive()).default([]),
 });
 
@@ -359,6 +362,10 @@ export async function createAdminAccountAction(
         },
       };
     }
+    if (values.groupKey === AUTH_GROUP_KEYS.MANAGER &&
+        values.canManageDtrCorrections === "on" && !await hasDtrAccessColumn(db)) {
+      return { status: "error", message: "Manager DTR access requires database migration 0131." };
+    }
     const confidentialityLevel = getConfidentialityForAdminGroup(values.groupKey);
 
     const result = await upsertAdminAccountWithTemporaryPassword({
@@ -375,7 +382,12 @@ export async function createAdminAccountAction(
     }
 
     await db.transaction(async (tx) => {
-      await setAccountGroupsTx(tx, account.id, [values.groupKey]);
+      const enabled = values.groupKey === AUTH_GROUP_KEYS.MANAGER && values.canManageDtrCorrections === "on";
+      const previousDtrAccess = await setAccountGroupsTx(tx, account.id, [values.groupKey], enabled);
+      if (previousDtrAccess !== enabled) await recordAdminAuditEvent({
+        actorUserId:actor.accountId, entityType:"auth_account",entityId:account.id,action:"manager_dtr_access_update",
+        details:{previous:previousDtrAccess,enabled},database:tx,
+      });
       await setManagerDepartmentsTx(
         tx,
         account.id,
@@ -544,7 +556,8 @@ export async function updateAccountGroupAction(formData: FormData) {
     });
 
     const previousGroups = await getAccountGroupKeys(values.accountId, tx);
-    await setAccountGroupsTx(tx, values.accountId, [groupKey]);
+    const enabled = groupKey === AUTH_GROUP_KEYS.MANAGER && values.canManageDtrCorrections === "on";
+    const previousDtrAccess = await setAccountGroupsTx(tx, values.accountId, [groupKey], enabled);
     await setManagerDepartmentsTx(
       tx,
       values.accountId,
@@ -583,6 +596,8 @@ export async function updateAccountGroupAction(formData: FormData) {
       action: "account_group_update",
       details: {
         previousGroups,
+        previousDtrAccess,
+        canManageDtrCorrections: enabled,
         nextGroups: [groupKey],
         confidentialityLevel,
         managerDepartmentIds:

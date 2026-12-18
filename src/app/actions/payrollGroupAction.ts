@@ -39,8 +39,15 @@ export async function saveMonthlyPayrollSettingsAction(periodId:string,employeeI
  }));
 }
 
+export async function dailyBranchOptionsAction(periodId:string) {
+ await requirePermission(AUTH_PERMISSIONS.PAYROLL_COMPUTE);
+ const {dailyRoster}=await import("@/lib/payroll/dailyBranches");
+ return (await dailyRoster(periodId)).options;
+}
+
 export async function payrollGroupHistoryAction(periodId:string) {
  await requirePermission(AUTH_PERMISSIONS.PAYROLL_COMPUTE);
  const rows=await db.select().from(payrollRuns).where(eq(payrollRuns.payrollPeriodId,periodId)).orderBy(desc(payrollRuns.createdAt));
- return rows.map(r=>({id:r.id,number:r.runNumber,status:r.status,group:runPayrollGroup(r.inputSnapshot)}));
+ const {branchLabel}=await import("@/lib/payroll/dailyBranches");
+ return rows.map(r=>({id:r.id,branches:branchLabel(r.inputSnapshot),number:r.runNumber,status:r.status,group:runPayrollGroup(r.inputSnapshot)}));
 }

@@ -12,6 +12,7 @@ type Props = {
   day?: string;
   busy: boolean;
   onDirty: (value: boolean) => void;
+  onCancel?: () => void;
   onAction: (action: "save" | "confirm" | "delete", changes: SchedulePeriodCommand["changes"]) => Promise<void>;
 };
 
@@ -27,7 +28,7 @@ function SnapshotDetails({ snapshot }: { snapshot: ScheduleSnapshot }) {
   return <div className="space-y-1 break-words text-xs text-muted-foreground"><p>{snapshot.hoursPerDay} scheduled hours{snapshot.isFlexible ? " · Flexible" : ""} · {snapshot.graceMinutes} min grace</p><p>{snapshot.breakMinutes} min unpaid break · {snapshot.paidBreakMinutes} min paid break</p>{snapshot.breaks.length > 0 ? snapshot.breaks.map(item => <p key={item.slotKey}>{item.label}: {item.fromTime}-{item.toTime} · {item.deduct ? `deduct ${item.deductHours}h ${item.deductMinutes}m` : "paid"}</p>) : snapshot.breakMinutes + snapshot.paidBreakMinutes > 0 && <p>Break times are not configured.</p>}</div>;
 }
 
-export function PeriodSchedule({ workspace, employeeId, day, busy, onDirty, onAction }: Props) {
+export function PeriodSchedule({ workspace, employeeId, day, busy, onDirty, onCancel, onAction }: Props) {
   const originalCells = workspace.draft?.cells ?? workspace.cells;
   const [values, setValues] = useState<Record<string, string>>({});
   const [prepared, setPrepared] = useState(Boolean(workspace.draft));
@@ -59,6 +60,13 @@ export function PeriodSchedule({ workspace, employeeId, day, busy, onDirty, onAc
     const next = { ...values };
     for (const key of keys) if (cells.has(key)) next[key] = value;
     setValues(next); setPrepared(true); onDirty(true);
+  }
+  function cancelEdits() {
+    setValues({});
+    setPrepared(Boolean(workspace.draft));
+    setSelected(new Set());
+    setBulkValue("rest");
+    onCancel?.();
   }
   function toggle(keys: string[], checked: boolean) {
     setSelected(previous => {
@@ -100,7 +108,18 @@ export function PeriodSchedule({ workspace, employeeId, day, busy, onDirty, onAc
     {prepared && <div className="space-y-2 rounded-lg border p-3"><h3 className="font-semibold">Review before confirmation</h3><p className="text-sm">{workspace.employees.length} employees · {originalCells.length} employee-days · {reviewCells.length} changed schedules. Confirmation includes filtered employees and other weeks.</p>{unconfigured > 0 && <p className="text-sm text-amber-700 dark:text-amber-400">{unconfigured} employee-days remain unconfigured. They remain visible findings and do not create rest days or block payroll.</p>}{reviewCells.length > 0 && <details><summary className="min-h-10 cursor-pointer py-2 text-sm font-medium">See all changed schedules ({reviewCells.length})</summary><ul className="max-h-72 space-y-2 overflow-y-auto text-sm">{reviewCells.map(cell => <li key={cellKey(cell.employeeId, cell.day)} className="border-t pt-2"><strong>{employeeNames.get(cell.employeeId)}</strong> · {calendarDate(cell.day)}<span className="block break-words">{scheduleLabel(cell.baselineSnapshot)} → {label(cell)}</span><div className="mt-2 grid gap-2 sm:grid-cols-2"><div><p className="text-xs font-medium">Current</p><SnapshotDetails snapshot={cell.baselineSnapshot} /></div><div><p className="text-xs font-medium">Proposed</p><SnapshotDetails snapshot={cell.snapshot} /></div></div></li>)}</ul></details>}</div>}
     {workspace.warnings.length > 0 && <ScheduleNotice><ul className="list-inside list-disc space-y-1">{workspace.warnings.map(warning => <li key={warning}>{warning}</li>)}</ul></ScheduleNotice>}
     <footer className="sticky bottom-0 z-20 flex flex-wrap items-center justify-between gap-2 rounded-lg border bg-background/95 p-3 shadow-sm backdrop-blur">
-      <p className="text-sm">{changes.length ? `${changes.length} unsaved edits` : prepared ? "Ready for review" : "Apply defaults or edit a cell to begin"}</p><div className="flex flex-wrap gap-2"><ScheduleButton disabled={busy || !prepared || isUnavailable} onClick={() => onAction("save", changes)}>Save draft</ScheduleButton><ScheduleButton primary disabled={busy || !prepared || isUnavailable} onClick={() => onAction("confirm", changes)}>Confirm schedule</ScheduleButton></div>
+      <p className="text-sm">{changes.length ? `${changes.length} unsaved edit${changes.length === 1 ? "" : "s"}` : prepared ? "Ready for review" : "Apply defaults or edit a cell to begin"}</p>
+      <div className="flex flex-wrap gap-2">
+        <ScheduleButton disabled={busy || !prepared || isUnavailable} onClick={() => onAction("save", changes)}>Save draft</ScheduleButton>
+        <div className="flex gap-2">
+          <ScheduleButton primary disabled={busy || !prepared || isUnavailable} onClick={() => onAction("confirm", changes)}>Confirm schedule</ScheduleButton>
+          {onCancel && <button type="button" disabled={busy} onClick={cancelEdits}
+            title="Discard unsaved period edits"
+            className="min-h-10 rounded-md border border-red-700 bg-red-700 px-3 py-2 text-sm font-medium text-white hover:bg-red-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-500 disabled:opacity-50">
+            Cancel
+          </button>}
+        </div>
+      </div>
     </footer>
     {workspace.draft && <details className="rounded-md border p-3"><summary className="cursor-pointer text-sm">Draft options</summary><p className="my-2 text-sm text-muted-foreground">Discarding this draft retains confirmed schedules and their history.</p><ScheduleButton disabled={busy} onClick={() => onAction("delete", [])}>Delete unused draft</ScheduleButton></details>}
     {workspace.history.length > 0 && <details className="rounded-md border p-3"><summary className="cursor-pointer text-sm">Confirmation history ({workspace.history.length})</summary><ul className="mt-3 space-y-2 text-sm">{workspace.history.map((entry, index) => <li key={`${entry.createdAt}:${index}`} className="border-t pt-2">{manilaTimestamp(entry.createdAt)} · {entry.changedCount} employee-days<details><summary className="cursor-pointer text-xs text-muted-foreground">Administrator reference</summary><span className="break-all text-xs">{entry.actorUserId}</span><span className="block break-all text-xs">Revision: {entry.revisionId}</span></details><details><summary className="min-h-10 cursor-pointer py-2">Employee-day values ({entry.changes.length})</summary><ul className="max-h-80 space-y-2 overflow-y-auto">{entry.changes.map(change => <li key={cellKey(change.employeeId, change.day)} className="border-t pt-2"><strong>{employeeNames.get(change.employeeId) ?? "Employee no longer in this branch"}</strong> · {calendarDate(change.day)}<span className="block break-words">{change.before} → {change.after}</span>{change.breaks.length > 0 && <span className="block break-words text-xs text-muted-foreground">Breaks: {change.breaks.map(item => `${item.label} ${item.fromTime}-${item.toTime}${item.deduct ? " unpaid" : " paid"}`).join("; ")}</span>}</li>)}</ul></details></li>)}</ul></details>}

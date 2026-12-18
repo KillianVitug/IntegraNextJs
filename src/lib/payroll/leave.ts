@@ -195,7 +195,8 @@ export async function getLeaveTypeByCode(
 
 export async function buildLeaveTypeMapByCode(
   codes: Array<string | null | undefined>,
-  database: DatabaseLike = db
+  database: DatabaseLike = db,
+  options: { initializeDefaults?: boolean } = {}
 ): Promise<Map<string, LeaveTypeRecord>> {
   const normalizedCodes = [
     ...new Set(
@@ -209,7 +210,7 @@ export async function buildLeaveTypeMapByCode(
     return new Map<string, LeaveTypeRecord>();
   }
 
-  await ensureDefaultLeaveTypes();
+  if (options.initializeDefaults !== false) await ensureDefaultLeaveTypes();
 
   const records: LeaveTypeRecord[] = await database
     .select()

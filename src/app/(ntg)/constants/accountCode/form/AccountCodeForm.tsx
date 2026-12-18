@@ -8,7 +8,6 @@ import { Button } from "@/components/ui/button";
 import {
   FormActions,
   FormGrid,
-  PageHeader,
 } from "@/components/layout/page-layout";
 import { InputWithLabel } from "@/components/inputs/InputWithLabel";
 import { CheckboxWithLabel } from "@/components/inputs/CheckboxWithLabel";
@@ -231,8 +230,8 @@ export default function AccountCodeForm({
   const accountTypeCode = accountTypeCodeMap[accountType ?? ""] ?? "";
 
   return (
-    <div className="space-y-4">
-      <PageHeader title="Account Code" />
+    <section aria-labelledby="account-code-form-title" className="space-y-4 rounded-xl border bg-card p-4 shadow-sm sm:p-5">
+      <div><h2 id="account-code-form-title" className="text-lg font-semibold">{selectedId ? "Edit account code" : "Add an account code"}</h2><p className="mt-1 text-sm text-muted-foreground">Group identity, rates, tax classification, and eligibility settings before saving.</p></div>
       <Form {...form}>
         <form
           onSubmit={form.handleSubmit(
@@ -254,7 +253,8 @@ export default function AccountCodeForm({
           />
 
           {/* Left column */}
-          <div className="flex w-full min-w-0 flex-col gap-3">
+          <div className="flex w-full min-w-0 flex-col gap-3 rounded-lg border bg-muted/20 p-4">
+            <h3 className="font-semibold">Identity and payroll use</h3>
             <SelectWithLabel<InsertAccountCodeSchemaType>
               fieldTitle="Account Type"
               nameInSchema="accountType"
@@ -290,7 +290,8 @@ export default function AccountCodeForm({
           </div>
 
           {/* Middle column */}
-          <div className="flex w-full min-w-0 flex-col gap-3">
+          <div className="flex w-full min-w-0 flex-col gap-3 rounded-lg border bg-muted/20 p-4">
+            <h3 className="font-semibold">Rates and tax classification</h3>
             <InputWithLabel<InsertAccountCodeSchemaType>
               fieldTitle="Daily Rate"
               nameInSchema="dailyRate"
@@ -320,14 +321,15 @@ export default function AccountCodeForm({
           </div>
 
           {/* Right column */}
-          <div className="flex w-full min-w-0 flex-col gap-3">
+          <div className="flex w-full min-w-0 flex-col gap-3 rounded-lg border bg-muted/20 p-4">
+            <h3 className="font-semibold">Eligibility flags</h3>
             <CheckboxWithLabel<InsertAccountCodeSchemaType>
-              fieldTitle="13th Month Pay"
+              fieldTitle="Include in configured 13th-month basis"
               nameInSchema="month13thPay"
               message=""
             />
             <CheckboxWithLabel<InsertAccountCodeSchemaType>
-              fieldTitle="Non Taxable"
+              fieldTitle="Non-taxable"
               nameInSchema="nonTaxable"
               message=""
             />
@@ -344,7 +346,8 @@ export default function AccountCodeForm({
           </div>
 
           {/* Buttons */}
-          <FormActions align="start" className="flex-col items-stretch pt-0 sm:items-start">
+          <FormActions align="start" className="flex-col items-stretch rounded-lg border bg-background p-4 pt-4 sm:items-stretch">
+            <h3 className="font-semibold">Form actions</h3>
             <Button type="submit" disabled={saving || updating}>
               {saving
                 ? "Saving..."
@@ -355,24 +358,27 @@ export default function AccountCodeForm({
                 : "Add"}
             </Button>
 
-            {selectedId && (
-              <Button
-                type="button"
-                variant="destructive"
-                disabled={deleting}
-                onClick={handleDelete}
-              >
-                {deleting ? "Deleting..." : "Delete"}
-              </Button>
-            )}
-
             <Button type="button" variant="outline" onClick={handleCancel}>
               {selectedId ? "Cancel" : "Reset"}
             </Button>
+            {selectedId && (
+              <div className="mt-2 border-t border-destructive/30 pt-3">
+                <p className="mb-2 text-xs text-muted-foreground">Deleting a definition can affect future payroll setup. Confirm downstream use first.</p>
+                <Button
+                  className="w-full"
+                  type="button"
+                  variant="destructive"
+                  disabled={deleting}
+                  onClick={handleDelete}
+                >
+                  {deleting ? "Deleting..." : "Delete account code"}
+                </Button>
+              </div>
+            )}
           </FormActions>
           </FormGrid>
         </form>
       </Form>
-    </div>
+    </section>
   );
 }

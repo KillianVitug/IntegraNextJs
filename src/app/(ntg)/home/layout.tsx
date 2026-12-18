@@ -7,6 +7,7 @@ const sidebarItems: SidebarItem[] = [
   { label: "Dashboard", href: "/home/dashboard", icon: "home" },
   { label: "Leave Requests", href: "/home/leaves", icon: "calendar" },
   { label: "Schedule Request", href: "/home/schedule-requests", icon: "file" },
+  { label: "DTR Requests", href: "/home/dtr-requests", icon: "file" },
   { label: "Applications", href: "/home/applications", icon: "file" },
   { label: "Employee Departments", href: "/home/departments", icon: "building" },
 ];

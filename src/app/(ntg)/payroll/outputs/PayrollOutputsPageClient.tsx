@@ -186,14 +186,15 @@ export function PayrollOutputsPageClient({ selectedPeriod, selectedRun }: Props)
   }
 
   return (
-    <div className="min-w-0 w-full space-y-6 [&>*]:min-w-0">
+    <div className="min-w-0 w-full space-y-6 pb-12 [&>*]:min-w-0 [&_button]:min-h-11">
       <PayrollPageNav
         context={{periodId:selectedPeriod?.id,year:selectedPeriod?.startDate.slice(0,4),runId:selectedRun?.id,group:selectedRun?.payrollGroup??undefined}}
         activeSection="outputs"
         title="Reports & payslips"
-        description="Generate payslips, disbursement batches, accounting journals, statutory filing packages, and review output history."
+        description="Review payroll amounts first, download previews, then generate final payslips, payment lists, accounting journals, and filing packages for the selected run."
         periodCode={selectedPeriod?.code}
-        runLabel={selectedRun ? `#${selectedRun.runNumber} (${selectedRun.status})` : null}
+        groupLabel={selectedRun?.payrollGroup === "Monthly" ? "Monthly salary" : selectedRun?.payrollGroup === "Daily" ? "Daily payroll" : null}
+        runLabel={selectedRun ? `#${selectedRun.runNumber} (${selectedRun.status})${selectedRun.branchLabel ? " / "+selectedRun.branchLabel : ""}` : null}
       />
 
       {selectedRun && <PaymentReview key={selectedRun.id} runId={selectedRun.id} status={selectedRun.status} onGenerated={refreshControlBundle} />}
@@ -201,9 +202,9 @@ export function PayrollOutputsPageClient({ selectedPeriod, selectedRun }: Props)
       {outputNotice&&<p role="status" className="rounded border border-emerald-500 p-3 text-sm">{outputNotice}</p>}
       <Card>
         <CardHeader className="pb-3">
-          <CardTitle>Output Actions</CardTitle>
+          <CardTitle>Generate final outputs</CardTitle>
           <CardDescription>
-            Outputs can be generated after the selected run is approved or posted.
+            Generation creates saved payroll artifacts; it does not by itself transfer money or submit a government filing.
           </CardDescription>
         </CardHeader>
         <CardContent className="space-y-4">
@@ -231,7 +232,7 @@ export function PayrollOutputsPageClient({ selectedPeriod, selectedRun }: Props)
                 >
                   {actionState === "publish-payslips"
                     ? "Publishing..."
-                    : "Publish Payslips"}
+                    : "Publish employee payslips"}
                 </Button>
                 <Button
                   type="button"
@@ -245,13 +246,13 @@ export function PayrollOutputsPageClient({ selectedPeriod, selectedRun }: Props)
                   }
                   disabled={actionState !== null}
                 >
-                  Generate GL Journal
+                  Generate GL journal
                 </Button>
               </div>
 
               <div className="rounded-lg border p-3">
                 <div className="mb-3 text-sm font-semibold">
-                  Statutory And Compliance Packages
+                  Statutory and compliance packages
                 </div>
                 <div className="grid gap-2 md:grid-cols-2 xl:grid-cols-4">
                   {STATUTORY_PACKAGE_OPTIONS.map((option) => (
@@ -303,7 +304,7 @@ export function PayrollOutputsPageClient({ selectedPeriod, selectedRun }: Props)
 
             <Card>
               <CardHeader className="pb-3">
-                <CardTitle>Disbursement And GL</CardTitle>
+              <CardTitle>Payment lists and general ledger</CardTitle>
               </CardHeader>
               <CardContent className="space-y-4">
                 <div className="overflow-x-auto">
@@ -363,7 +364,7 @@ export function PayrollOutputsPageClient({ selectedPeriod, selectedRun }: Props)
 
           <Card>
             <CardHeader className="pb-3">
-              <CardTitle>Statutory Filing Tracker</CardTitle>
+              <CardTitle>Statutory filing tracker</CardTitle>
               <CardDescription>
                 Filing packages start as generated records and can later move
                 through submitted, paid, and reconciled operations.
@@ -406,7 +407,7 @@ export function PayrollOutputsPageClient({ selectedPeriod, selectedRun }: Props)
 
           <Card>
             <CardHeader className="pb-3">
-              <CardTitle>Audit History</CardTitle>
+              <CardTitle>Audit history</CardTitle>
             </CardHeader>
             <CardContent>
               <div className="overflow-x-auto">

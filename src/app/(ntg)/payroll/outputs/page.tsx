@@ -1,3 +1,4 @@
+import { branchLabel } from "@/lib/payroll/dailyBranches";
 import { requireAdminActor } from "@/lib/admin";
 import { db } from "@/db";
 import { payrollPeriods, payrollRuns } from "@/db/schema";
@@ -29,7 +30,7 @@ export default async function PayrollOutputsPage({
   }
   const period = run?.payrollPeriod ?? (periodId ? await db.query.payrollPeriods.findFirst({where: eq(payrollPeriods.id, periodId)}) : null);
   const selectedPeriod = period ? {id: period.id, code: period.code, startDate: period.startDate, endDate: period.endDate, adjustedPayDate: period.adjustedPayDate, nominalPayDate: period.nominalPayDate, cycle: period.cycle, status: period.status} : null;
-  const selectedRun = run ? {id: run.id, runNumber: run.runNumber, status: run.status, notes: run.notes, computedAt: run.computedAt?.toISOString() ?? null, reviewedAt: run.reviewedAt?.toISOString() ?? null, approvedAt: run.approvedAt?.toISOString() ?? null, postedAt: run.postedAt?.toISOString() ?? null, createdAt: run.createdAt.toISOString(), payrollPeriod: selectedPeriod, payrollGroup: runPayrollGroup(run.inputSnapshot)} : null;
+  const selectedRun = run ? {id: run.id, branchLabel:branchLabel(run.inputSnapshot), runNumber: run.runNumber, status: run.status, notes: run.notes, computedAt: run.computedAt?.toISOString() ?? null, reviewedAt: run.reviewedAt?.toISOString() ?? null, approvedAt: run.approvedAt?.toISOString() ?? null, postedAt: run.postedAt?.toISOString() ?? null, createdAt: run.createdAt.toISOString(), payrollPeriod: selectedPeriod, payrollGroup: runPayrollGroup(run.inputSnapshot)} : null;
 
   return (
     <PayrollOutputsPageClient

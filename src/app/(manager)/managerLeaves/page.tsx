@@ -8,12 +8,12 @@ import { Input } from "@/components/ui/input";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { formatEmployeeNoDisplay } from "@/utils/employeeDisplay";
 import { ManagerLeaveForm } from "./ManagerLeaveForm";
-import { manilaToday, type LeaveFormState } from "./form-state";
+import { manilaToday, newLeaveValues, type LeaveFormState } from "./form-state";
 
 export const metadata = { title: "Manager Leave Requests" };
 
 export default async function ManagerLeavesPage({ searchParams }: {
-  searchParams: Promise<{ year?: string; employeeId?: string; editLeaveId?: string; error?: string }>;
+  searchParams: Promise<{ year?: string; employeeId?: string; dtrDate?: string; editLeaveId?: string; error?: string }>;
 }) {
   const params = await searchParams;
   const today = manilaToday();
@@ -28,20 +28,19 @@ export default async function ManagerLeavesPage({ searchParams }: {
   const selectedEmployee = employees.find((employee) => employee.id === params.employeeId);
   const records = params.employeeId ? allRecords.filter((record) => record.employeeId === selectedEmployee?.id) : allRecords;
   const editRecord = allRecords.find((record) => record.id === Number(params.editLeaveId) && record.leaveStatus === "Pending" && record.canEdit);
-  const initialState: LeaveFormState = { revision: 0, values: {
-    id: editRecord ? String(editRecord.id) : "", year: String(year),
-    employeeId: editRecord?.employeeId ?? selectedEmployee?.id ?? "",
-    leaveType: editRecord?.leaveType ?? "", dateFiled: editRecord?.dateFiled ?? today,
-    leaveStartDate: editRecord?.leaveStartDate ?? today, leaveEndDate: editRecord?.leaveEndDate ?? "",
-    dayPart: editRecord?.dayPart ?? "FullDay", reason: editRecord?.reason ?? "",
-  } };
+  const initialState: LeaveFormState = { revision: 0, values: editRecord ? {
+    id: String(editRecord.id), year: String(year), employeeId: editRecord.employeeId,
+    leaveType: editRecord.leaveType ?? "", dateFiled: editRecord.dateFiled ?? today,
+    leaveStartDate: editRecord.leaveStartDate ?? today, leaveEndDate: editRecord.leaveEndDate ?? "",
+    dayPart: editRecord.dayPart ?? "FullDay", reason: editRecord.reason ?? "",
+  } : newLeaveValues(year, today, selectedEmployee?.id, params.editLeaveId ? undefined : params.dtrDate) };
   return (
     <div className="space-y-4">
       <PageHeader title="Manager Leave Requests" description="File pending leave requests for employees in your assigned departments." />
       {params.editLeaveId && !editRecord ? <p role="alert" className="rounded-md border p-3 text-sm">This request is unavailable for editing. It may no longer be pending or may be outside your current authority.</p> : null}
       {params.employeeId ? <p className="text-sm">{selectedEmployee ? "Showing requests for the selected employee." : "The selected employee is outside your current team."} <a className="underline" href={`/managerLeaves?year=${year}#leave-requests`}>Show all team requests</a></p> : null}
       {params.error ? <p role="alert" className="rounded-md border p-3 text-sm">The earlier form could not be saved. Use the current form below.</p> : null}
-      <ManagerLeaveForm key={params.editLeaveId ?? `new-${selectedEmployee?.id ?? ""}`} employees={employees} leaveTypes={types} initialState={initialState} permalink={`/managerLeaves?year=${year}${params.editLeaveId ? `&editLeaveId=${encodeURIComponent(params.editLeaveId)}` : ""}`} />
+      <ManagerLeaveForm key={params.editLeaveId ?? `new-${selectedEmployee?.id ?? ""}-${initialState.values.leaveEndDate}`} employees={employees} leaveTypes={types} initialState={initialState} permalink={`/managerLeaves?year=${year}${params.editLeaveId ? `&editLeaveId=${encodeURIComponent(params.editLeaveId)}` : ""}`} />
       <div id="leave-requests" className="rounded-md border">
         <div className="flex flex-col gap-3 border-b p-3 sm:flex-row sm:items-center sm:justify-between">
           <h2 className="text-lg font-semibold">{selectedEmployee ? `${selectedEmployee.lastName}, ${selectedEmployee.firstName} - leave requests` : "Department leave requests"}</h2>

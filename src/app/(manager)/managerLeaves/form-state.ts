@@ -38,6 +38,17 @@ const dateKey = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "Select a valid date.").
   return !Number.isNaN(date.getTime()) && date.toISOString().slice(0, 10) === value;
 }, "Select a valid date.");
 
+// The caller resolves employeeId against the manager's current team first.
+export function newLeaveValues(year: number, today: string, employeeId?: string, dtrDate?: string): LeaveFormValues {
+  const parsed = dateKey.safeParse(dtrDate);
+  const day = employeeId && parsed.success && parsed.data >= "1900-01-01" && parsed.data <= "2100-12-31"
+    ? parsed.data : "";
+  return {
+    id: "", year: String(year), employeeId: employeeId ?? "", leaveType: "", dateFiled: today,
+    leaveStartDate: day || today, leaveEndDate: day, dayPart: "FullDay", reason: "",
+  };
+}
+
 export const managerLeaveFormSchema = z.object({
   employeeId: z.string().uuid("Select an employee."),
   leaveType: z.string().trim().min(1, "Select a leave type."),

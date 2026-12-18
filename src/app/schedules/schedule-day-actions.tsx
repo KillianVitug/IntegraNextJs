@@ -30,7 +30,7 @@ function ChangePreview({ name, before, after, saved = false }: { name: string; b
   return <section className="min-w-0 space-y-2 rounded-lg border p-3"><h5 className="font-semibold">{name}</h5><div className="grid min-w-0 gap-3 sm:grid-cols-2"><div><p className="mb-1 text-xs font-semibold uppercase text-muted-foreground">{saved ? "Before" : "Current"}</p><ScheduleSnapshotDetails snapshot={before} /></div><div><p className="mb-1 text-xs font-semibold uppercase text-muted-foreground">{saved ? "Saved" : "Proposed"}</p><ScheduleSnapshotDetails snapshot={after} /></div></div></section>;
 }
 
-export function ScheduleDayActions({ employeeId, employeeName, day, periodId, onSaved }: { employeeId: string; employeeName: string; day: string; periodId: string; onSaved: () => Promise<void> }) {
+export function ScheduleDayActions({ employeeId, employeeName, day, periodId, onSaved, attendance }: { attendance?: React.ReactNode; employeeId: string; employeeName: string; day: string; periodId: string; onSaved: () => Promise<void> }) {
   const [panel, setPanel] = useState<ScheduleOperationKind | "history" | null>(null);
   const [context, setContext] = useState<ScheduleDayOperations | null>(null);
   const [history, setHistory] = useState<ScheduleDayHistoryPage | null>(null);
@@ -157,7 +157,7 @@ export function ScheduleDayActions({ employeeId, employeeName, day, periodId, on
 
   return <section className="space-y-3 rounded-xl border border-blue-200 p-3 dark:border-blue-900" aria-label={`Schedule tools for ${employeeName}, ${day}`}>
     <h3 className="font-semibold">Schedule and change history</h3>
-    <div className="flex flex-wrap gap-2">{(["adjust", "cover", "swap", "history"] as const).map(item => <button type="button" className={button} aria-pressed={panel === item} disabled={busy || uncertain && panel !== item} key={item} onClick={() => open(item)}>{item === "adjust" ? "Change schedule" : item === "history" ? "View history" : operationLabels[item]}</button>)}</div>
+    <div className="flex flex-wrap gap-2">{(["adjust", "cover", "swap", "history"] as const).map(item => <button type="button" className={button} aria-pressed={panel === item} disabled={busy || uncertain && panel !== item} key={item} onClick={() => open(item)}>{item === "adjust" ? "Change schedule" : item === "history" ? "View history" : operationLabels[item]}</button>)}{attendance}</div>
     {panel && <div className="space-y-3">
       <div className="flex flex-wrap items-center justify-between gap-2"><h4 className="font-semibold">{panel === "history" ? "Schedule history" : operationLabels[panel]} · {formatWorkday(day)}</h4><button type="button" className={button} disabled={busy || uncertain} onClick={() => setPanel(null)}>Close tools</button></div>
       {busy && !context && <p role="status">Loading this date's schedules and history…</p>}

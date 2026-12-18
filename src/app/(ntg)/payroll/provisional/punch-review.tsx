@@ -7,7 +7,7 @@ import { changesForPunch } from "@/lib/payroll/provisionalPunchEdits";
 import { ChangeRow, changeLabels } from "../attendance-source/batch-review";
 
 type Props = {
-  board: WorkBoard; employee: WorkEmployee; day: string; draft: WorkDraft | null; busy: boolean;
+  board: Pick<WorkBoard,"employees">; allowedKinds?: (record:WorkRecord)=>WorkKind[]; employee: WorkEmployee; day: string; draft: WorkDraft | null; busy: boolean;
   onAdd: (kind: WorkKind, record: WorkRecord) => void;
   editChange: (employeeId: string, id: string, patch: Partial<WorkChange>) => void;
   onRemove: (ids: string[]) => void;
@@ -50,7 +50,7 @@ function PunchRow({ record, ...props }: Props & { record: WorkRecord }) {
     <div className="flex min-w-0 items-start gap-2 lg:flex-col">
       <select ref={action} aria-label={`Change ${record.type} ${originalPunchDateTime(record.at)}`} className="min-h-11 w-full min-w-0 rounded-lg border bg-background p-2 text-sm" value="summary" onChange={event => { if (event.target.value !== "summary") onAdd(event.target.value as WorkKind, record); }}>
         <option value="summary">{actionLabel(changes)}</option>
-        {(["Direction", "Time", "Void", "Restore", "Exclude", "Retain"] as WorkKind[]).filter(kind => canCorrectRecord(record, kind)).map(kind => <option key={kind} value={kind}>{changeLabels[kind]}</option>)}
+        {(props.allowedKinds?.(record) ?? ["Direction", "Time", "Void", "Restore", "Exclude", "Retain"] as WorkKind[]).filter(kind => canCorrectRecord(record, kind)).map(kind => <option key={kind} value={kind}>{changeLabels[kind]}</option>)}
       </select>
       {changes.length > 1 && <button type="button" className="min-h-11 shrink-0 rounded-lg px-2 py-2 text-sm font-semibold text-blue-800 focus-visible:ring-2 dark:text-blue-200" onClick={() => undo(changes.map(change => change.id))}>Undo all</button>}
     </div>

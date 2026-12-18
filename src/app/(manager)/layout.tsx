@@ -3,6 +3,7 @@ import { requireManager } from "@/lib/auth/server";
 import { SideBar, SidebarItem } from "@/components/SideBar";
 import { PageShell } from "@/components/layout/page-layout";
 import { connection } from "next/server";
+import { ModeToggle } from "@/components/ModeToggle";
 import { ManagerMobileNav } from "./ManagerMobileNav";
 
 const sidebarItems: SidebarItem[] = [
@@ -28,6 +29,7 @@ export default async function ManagerLayout({ children }: { children: ReactNode 
       </div>
       <main className="min-w-0 flex-1 overflow-auto">
         <PageShell size="full" className="pb-24 md:pb-4">
+          <div className="flex justify-end md:hidden"><ModeToggle /></div>
           {children}
         </PageShell>
       </main>

@@ -11,7 +11,7 @@ import { freshScheduleDatabase } from "./attendanceTest/freshScheduleDatabase";
 import type * as ManagerActions from "@/app/actions/managerAction";
 import type * as LeaveDomain from "@/lib/payroll/leave";
 import type * as FormActions from "@/app/(manager)/managerLeaves/actions";
-import { leaveFormPayload, type LeaveFormState, type LeaveFormValues } from "@/app/(manager)/managerLeaves/form-state";
+import { newLeaveValues, leaveFormPayload, type LeaveFormState, type LeaveFormValues } from "@/app/(manager)/managerLeaves/form-state";
 import { NextRequest } from "next/server";
 import { saveLeaveRequestFromRequest, cancelLeaveRequestFromRequest } from "@/app/(manager)/managerLeaves/form-handlers";
 
@@ -24,6 +24,18 @@ function load<T>(relative: string, overrides: Record<string, unknown>): T {
 }
 
 async function main() {
+  const date="2024-02-29", today="2026-12-16", employeeId=randomUUID();
+  const prefill=newLeaveValues(2026,today,employeeId,date);
+  assert.equal(prefill.employeeId,employeeId);
+  assert.equal(prefill.leaveType,"");
+  assert.equal(prefill.dateFiled,today);
+  assert.equal(prefill.leaveStartDate,date);
+  assert.equal(prefill.leaveEndDate,date);
+  assert.throws(()=>leaveFormPayload(prefill),/Select a leave type/);
+  assert.equal(leaveFormPayload({...prefill,leaveType:"VL",reason:"Example"}).noOfDays,1);
+  assert.equal(newLeaveValues(2026,today,undefined,date).leaveStartDate,today);
+  assert.equal(newLeaveValues(2026,today,employeeId,"2026-02-29").leaveEndDate,"");
+  assert.equal(newLeaveValues(2026,today,employeeId).leaveStartDate,today);
   const { pg, database, client } = await freshScheduleDatabase();
   const managerId = randomUUID(), employeeA = randomUUID(), employeeB = randomUUID(), outside = randomUUID();
   const allowed = new Set<string>([employeeA, employeeB]);

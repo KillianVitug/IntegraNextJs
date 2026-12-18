@@ -35,7 +35,6 @@ import { AUTH_PERMISSIONS } from "@/lib/auth/permissions";
 import { requirePermission } from "@/lib/auth/server";
 import {
   getEmployeeDepartmentMetadata,
-  loadEmployeeDepartmentMetadataByEmployeeId,
   loadEmployeeDepartmentMetadataByPayrollRunId,
   type EmployeeDepartmentMetadata,
 } from "@/lib/payroll/employeeDepartment";
@@ -335,7 +334,7 @@ export async function seedPayrollPeriods(year: number) {
 
 type PayrollReadinessBypassOptions = Pick<
   PayrollPreflightOptions,
-  "bypassTemporaryReadinessCategories" | "payrollGroup"
+  "bypassTemporaryReadinessCategories" | "payrollGroup" | "branchIds"
 >;
 
 export async function preflightPayrollAction(
@@ -348,7 +347,7 @@ export async function preflightPayrollAction(
 
 export async function computePayrollRun(
   payrollPeriodId: string,
-  options: PayrollReadinessBypassOptions & {requestId?:string} = {}
+  options: PayrollReadinessBypassOptions & {requestId?:string;expectedRunId?:string|null} = {}
 ) {
   const actor = await requirePermission(AUTH_PERMISSIONS.PAYROLL_COMPUTE);
   const result = await createOrRecomputePayrollRun(
@@ -606,9 +605,7 @@ export async function getPayrollRunEmployeeDetailAction(
 ): Promise<PayrollRunEmployeeDetailView | null> {
   await requireAdminActor();
   const payslip = await getEmployeePayslip(payrollRunId, employeeId);
-  const departmentByEmployeeId = await loadEmployeeDepartmentMetadataByEmployeeId([
-    employeeId,
-  ]);
+  const departmentByEmployeeId = await loadEmployeeDepartmentMetadataByPayrollRunId(payrollRunId,employeeId);
   return payslip ? serializePayrollRunEmployee(payslip, departmentByEmployeeId) : null;
 }
 
@@ -648,9 +645,7 @@ export async function getEmployeePayslipAction(
 ) {
   await requireAdminActor();
   const payslip = await getEmployeePayslip(payrollRunId, employeeId);
-  const departmentByEmployeeId = await loadEmployeeDepartmentMetadataByEmployeeId([
-    employeeId,
-  ]);
+  const departmentByEmployeeId = await loadEmployeeDepartmentMetadataByPayrollRunId(payrollRunId,employeeId);
   return serializePayrollPayslip(payslip, departmentByEmployeeId);
 }
 

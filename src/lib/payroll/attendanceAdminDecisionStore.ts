@@ -11,13 +11,13 @@ import type { AdminAttendanceDecision } from "./attendanceAdminDecision";
 
 /** Called only in the locked approval transaction. Never rewrites original captures. */
 export async function persistAdminDecision(tx: DbClient, args: {
-  periodId: string; planId: string; actor: string; employeeNo: string;
+  absenceDay?: string; periodId: string; planId: string; actor: string; employeeNo: string;
   draft: WorkDraft; records: WorkRecord[]; sourceRecords: WorkRecord[]; warnings: string[];
 }) {
   const { periodId, planId, actor, draft } = args;
   const days = [...new Set([...draft.days, ...args.records.map(r => workDate(r.at)), ...args.sourceRecords.map(r => workDate(r.at))])].sort();
   const decision: AdminAttendanceDecision = {
-    kind: "AdminDecision", actor, approvedAt: new Date().toISOString(), reason: draft.reason,
+    kind: "AdminDecision", ...(args.absenceDay ? {absenceDay:args.absenceDay} : {}), actor, approvedAt: new Date().toISOString(), reason: draft.reason,
     warnings: args.warnings, days, records: args.records, sourceRecords: args.sourceRecords,
   };
   const prior = await tx.select({ id: attendanceRawLogs.id }).from(attendanceRawLogs)

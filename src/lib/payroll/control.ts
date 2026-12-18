@@ -42,7 +42,9 @@ export type PayrollPreflightResult = {
   employeeReadiness: EmployeePayrollReadiness[];
 };
 
+import { savedBranches, selectDailyBranches, branchFileSuffix } from "./dailyBranches";
 export type PayrollPreflightOptions = {
+  branchIds?: number[];
   payrollGroup?: PayrollGroup;
   persist?: boolean;
   bypassTemporaryReadinessCategories?: boolean;
@@ -177,7 +179,10 @@ export async function preflightPayroll(
   });
 
   const selectedGroup=options.payrollGroup??"Daily",payouts=await monthlyPayouts(earningMonth(period));
+  if (options.branchIds && selectedGroup !== "Daily") throw new Error("Branches apply only to Daily payroll.");
+  const scope = options.branchIds ? await selectDailyBranches(payrollPeriodId, options.branchIds) : null;
   const readiness = employeesForPayroll
+    .filter(employee=>!scope || scope.assignments[employee.id]!==undefined)
     .filter(employee=>payrollGroup(employee.salary)===selectedGroup&&(selectedGroup!=="Monthly"||(payouts.get(employee.id)??"B")===period.cycle))
     .filter((employee) =>
       isPayrollEligibleEmploymentStatus(employee.generalInfo?.employmentStatus)
@@ -223,7 +228,7 @@ export async function preflightPayroll(
       } satisfies EmployeePayrollReadiness;
     });
 
-  if (options.persist ?? false) {
+  if (options.persist && !scope) {
     await db.transaction(async (tx) => {
       await tx
         .delete(employeePayrollReadinessChecks)
@@ -312,6 +317,9 @@ export async function reversePayrollRun(args: {
   }
 
   return db.transaction(async (tx) => {
+    await tx.execute(sql`select pg_advisory_xact_lock(73612849)`);
+    const [locked]=await tx.select().from(payrollRuns).where(eq(payrollRuns.id,original.id)).for("update");
+    if(!locked || locked.status!=="Posted" || locked.reversalRunId)throw new Error("This posted run is no longer available for reversal.");
     const [latestRunForPeriod] = await tx
       .select()
       .from(payrollRuns)
@@ -329,6 +337,7 @@ export async function reversePayrollRun(args: {
         computedByUserId: args.actorUserId,
         notes: args.reason,
         inputSnapshot: {
+          ...(savedBranches(original.inputSnapshot)?{branchScope:savedBranches(original.inputSnapshot)}:{}),
           reversedPayrollRunId: original.id,
           reversedRunNumber: original.runNumber,
         },
@@ -443,7 +452,7 @@ export async function publishPayslips(args: { payrollRunId: string; actorUserId:
     if (missing.length) {
       const added = await tx.insert(payrollArtifacts).values(missing.map(employee => ({
         payrollRunId: run.id, payrollRunEmployeeId: employee.id, kind: "Payslip" as const, status: "Published" as const, format: "PDF" as const,
-        fileName: `${employee.employeeNoSnapshot}-${run.payrollPeriod?.code ?? "payroll"}-${runPayrollGroup(run.inputSnapshot)}-payslip.pdf`,
+        fileName: `${employee.employeeNoSnapshot}-${run.payrollPeriod?.code ?? "payroll"}-${runPayrollGroup(run.inputSnapshot)}${branchFileSuffix(run.inputSnapshot,run.runNumber)}-payslip.pdf`,
         metadata: {employeeId: employee.employeeId, runNumber: run.runNumber, generatedFrom: "payroll-run-snapshot", payrollGroup: runPayrollGroup(run.inputSnapshot)},
         generatedByUserId: args.actorUserId, generatedAt: now, publishedByUserId: args.actorUserId, publishedAt: now,
       }))).returning();
@@ -495,7 +504,7 @@ export async function generateBankBatch(args: {
         kind: batchType === "Bank" ? "BankFile" : "CashPayrollList",
         status: "Generated",
         format: "CSV",
-        fileName: `${run.payrollPeriod?.code ?? "payroll"}-${runPayrollGroup(run.inputSnapshot)}-${batchType.toLowerCase()}-disbursement.csv`,
+        fileName: `${run.payrollPeriod?.code ?? "payroll"}-${runPayrollGroup(run.inputSnapshot)}${branchFileSuffix(run.inputSnapshot,run.runNumber)}-${batchType.toLowerCase()}-disbursement.csv`,
         metadata: {
           employeeCount: rows.length,
           totalNetPay: money(totalNetPay),
@@ -585,7 +594,7 @@ export async function generateGlJournal(args: {
         kind: "GlJournal",
         status: "Generated",
         format: "CSV",
-        fileName: `${run.payrollPeriod?.code ?? "payroll"}-${runPayrollGroup(run.inputSnapshot)}-gl-journal.csv`,
+        fileName: `${run.payrollPeriod?.code ?? "payroll"}-${runPayrollGroup(run.inputSnapshot)}${branchFileSuffix(run.inputSnapshot,run.runNumber)}-gl-journal.csv`,
         metadata: {
           totalDebits: money(totalDebits),
           totalCredits: money(totalCredits),
@@ -704,7 +713,7 @@ export async function generateStatutoryPackage(args: {
         kind: args.kind,
         status: "Generated",
         format: "CSV",
-        fileName: `${run.payrollPeriod?.code ?? "payroll"}-${runPayrollGroup(run.inputSnapshot)}-${args.kind}.csv`,
+        fileName: `${run.payrollPeriod?.code ?? "payroll"}-${runPayrollGroup(run.inputSnapshot)}${branchFileSuffix(run.inputSnapshot,run.runNumber)}-${args.kind}.csv`,
         metadata: {
           amountDue: money(amountDue),
           periodStart: run.payrollPeriod?.startDate,

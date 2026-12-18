@@ -65,20 +65,21 @@ export function PayrollSpecialRunPageClient({ selectedPeriod, selectedRun }: Pro
   }
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-6 pb-12 [&_button]:min-h-11">
       <PayrollPageNav
         context={{periodId:selectedPeriod?.id,year:selectedPeriod?.startDate.slice(0,4),runId:selectedRun?.id,group:selectedRun?.payrollGroup??undefined}}
         activeSection="specialRun"
-        title="Special Run"
-        description="Prepare non-standard payroll scenarios such as 13th month, final pay, and supplemental or off-cycle runs."
+        title="Special runs"
+        description="Choose the next step for 13th-month, final-pay, supplemental, or off-cycle work. These cards guide you to the existing payroll tools; they do not create a run by themselves."
         periodCode={selectedPeriod?.code}
+        groupLabel={selectedRun?.payrollGroup === "Monthly" ? "Monthly salary" : selectedRun?.payrollGroup === "Daily" ? "Daily payroll" : null}
         runLabel={selectedRun ? `#${selectedRun.runNumber} (${selectedRun.status})` : null}
       />
 
       <div className="grid gap-4 xl:grid-cols-3">
         <Card>
           <CardHeader className="pb-3">
-            <CardTitle>13th Month Pay</CardTitle>
+            <CardTitle>13th-month pay preview</CardTitle>
             <CardDescription>
               Preview eligible earnings from the selected run and generate the
               DOLE 13th Month package from Payroll Outputs.
@@ -93,18 +94,19 @@ export function PayrollSpecialRunPageClient({ selectedPeriod, selectedRun }: Pro
                 {formatMoney(eligibleTotal)}
               </div>
               <div className="mt-1 text-sm text-muted-foreground">
-                Estimated one-twelfth basis: {formatMoney(eligibleTotal / 12)}
+                Configured one-twelfth estimate: {formatMoney(eligibleTotal / 12)}
               </div>
             </div>
+            <p className="text-xs text-muted-foreground">This preview follows the account codes currently marked eligible. It does not by itself determine statutory or more favorable company/CBA entitlement.</p>
             <Button asChild variant="outline" disabled={!selectedRun}>
-              <Link href={getHref("outputs")}>Open Payroll Outputs</Link>
+              <Link href={getHref("outputs")}>Open reports & payslips</Link>
             </Button>
           </CardContent>
         </Card>
 
         <Card>
           <CardHeader className="pb-3">
-            <CardTitle>Final Pay</CardTitle>
+            <CardTitle>Final pay</CardTitle>
             <CardDescription>
               Use this checkpoint for separated employees, leave encashment, loan
               balance review, and tax adjustment before posting.
@@ -116,14 +118,14 @@ export function PayrollSpecialRunPageClient({ selectedPeriod, selectedRun }: Pro
               Payroll to prepare employee-specific override values.
             </div>
             <Button asChild variant="outline">
-              <Link href={getHref("manual")}>Open Manual Payroll</Link>
+              <Link href={getHref("manual")}>Open employee payroll replacement</Link>
             </Button>
           </CardContent>
         </Card>
 
         <Card>
           <CardHeader className="pb-3">
-            <CardTitle>Supplemental / Off-Cycle</CardTitle>
+            <CardTitle>Supplemental or off-cycle</CardTitle>
             <CardDescription>
               Use account-code rows and manual payroll entries for bonus,
               correction, retro pay, reimbursement, or special deduction runs.
@@ -135,7 +137,7 @@ export function PayrollSpecialRunPageClient({ selectedPeriod, selectedRun }: Pro
               Payroll Account Code rows to stage the values for the period.
             </div>
             <Button asChild variant="outline" disabled={!selectedPeriod}>
-              <Link href={getHref("accountCodes")}>Open Account Codes</Link>
+              <Link href={getHref("accountCodes")}>Add earnings or deductions</Link>
             </Button>
           </CardContent>
         </Card>

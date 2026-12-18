@@ -10,7 +10,8 @@ export type PayrollSection =
   | "specialRun"
   | "attendance"
   | "attendanceHold"
-  | "accountCodes";
+  | "accountCodes"
+  | "accountCodeDefinitions";
 
 export const PAYROLL_SECTION_PATHS: Record<PayrollSection, string> = {
   estimate: "/payroll/provisional",
@@ -25,6 +26,7 @@ export const PAYROLL_SECTION_PATHS: Record<PayrollSection, string> = {
   attendance: "/payroll/attendance-details",
   attendanceHold: "/payroll/attendance-hold",
   accountCodes: "/payroll/account-code",
+  accountCodeDefinitions: "/constants/accountCode/form",
 };
 
 export const PAYROLL_ROUTE_SECTIONS: Record<string, PayrollSection> = {

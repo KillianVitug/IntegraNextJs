@@ -52,3 +52,6 @@ next-env.d.ts
 /public/uploads/
 # Historical source bytes are retained only in the private local release archive.
 /private/employee-files/
+
+# Machine-specific assistant permissions
+/.claude/settings.local.json

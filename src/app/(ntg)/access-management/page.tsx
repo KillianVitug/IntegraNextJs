@@ -70,6 +70,7 @@ export default async function AccessManagementPage({
       </form>
       <AccessManagementClient
         accounts={accounts}
+        dtrAccessAvailable={accountPage.dtrAccessAvailable}
         departments={departments.map((department) => ({
           id: department.id,
           code: department.code,

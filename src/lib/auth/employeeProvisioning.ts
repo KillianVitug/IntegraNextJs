@@ -1,3 +1,4 @@
+import { accountInsertTable } from "@/lib/auth/dtrAccessSchema";
 import { eq, sql } from "drizzle-orm";
 import { db } from "@/db";
 import {
@@ -76,6 +77,7 @@ export async function provisionEmployeeAccount(
     }
 
     const existing = await tx.query.authAccounts.findFirst({
+      columns: { canManageDtrCorrections: false },
       where: eq(authAccounts.employeeId, args.employeeId),
     });
     if (existing && ["Active", "Locked"].includes(existing.status)) {
@@ -96,9 +98,9 @@ export async function provisionEmployeeAccount(
             updatedAt: now,
           })
           .where(eq(authAccounts.id, existing.id))
-          .returning()
+          .returning({ id: authAccounts.id })
       : await tx
-          .insert(authAccounts)
+          .insert(accountInsertTable)
           .values({
             employeeId: args.employeeId,
             email,
@@ -107,7 +109,7 @@ export async function provisionEmployeeAccount(
             createdAt: now,
             updatedAt: now,
           })
-          .returning();
+          .returning({ id: accountInsertTable.id });
     await revokeAccountArtifactsTx(tx, saved.id, now);
     await assignDefaultAccountGroupTx(tx, saved.id, "Rank and File");
     await recordAdminAuditEvent({

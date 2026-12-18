@@ -1,8 +1,9 @@
 "use server";
+import { phoneDtrStatus, syncPhoneDtr } from "@/lib/payroll/phoneDtr";
 import { revalidatePath } from "next/cache";
 import { requireAdminActor } from "@/lib/admin";
 import { db } from "@/db";
-import { requireAttendanceSource, syncAttendanceSourcePeriod } from "@/lib/payroll/attendanceSourceSync";
+import { requireAttendanceSource } from "@/lib/payroll/attendanceSourceSync";
 import { loadMatchBoard, mutateAttendanceMatching } from "@/lib/payroll/attendanceIdentityWorkflow";
 import type { MatchMutation } from "@/lib/payroll/attendanceMatching";
 import { PayrollValidationError } from "@/lib/payroll/validation";
@@ -10,6 +11,23 @@ import { payrollActionResult } from "@/lib/payroll/validation";
 import { refreshAttendancePeriodSummariesAction } from "./attendanceImportAction";
 import { loadAttendanceReadiness, proposeAttendanceResolution, reviewAttendanceResolution, applySourceResolution } from "@/lib/payroll/attendanceResolution";
 import type { ResolutionRequest } from "@/lib/payroll/attendanceResolutionModel";
+
+export async function phoneDtrStatusAction(periodId: string) {
+  await requireAdminActor();
+  return phoneDtrStatus(periodId);
+}
+
+export async function syncPhoneDtrAction(periodId: string) {
+  const actor = await requireAdminActor();
+  requireAttendanceSource();
+  return payrollActionResult(async () => {
+    const status = await phoneDtrStatus(periodId);
+    if (status?.access !== "editable") throw new PayrollValidationError("This period is protected or outside the phone attendance rollout.");
+    if (!status.configured) throw new PayrollValidationError("Configure the attendance server and payroll read key before syncing.");
+    const result = await syncPhoneDtr(periodId, actor.userId);
+    return { status: await phoneDtrStatus(periodId), outcome: result.dtr };
+  });
+}
 
 export async function attendanceReadinessAction(periodId: string, historyPage = 0) {
   await requireAdminActor(); requireAttendanceSource();
@@ -41,11 +59,12 @@ export async function retryAttendanceSourceCorrectionAction(id: string) {
 export async function syncAttendanceSourceAction(periodId: string) {
   const actor = await requireAdminActor(); requireAttendanceSource();
   return payrollActionResult(async () => {
-    const result = await syncAttendanceSourcePeriod(periodId, actor.userId);
+    const result = await syncPhoneDtr(periodId, actor.userId);
     revalidatePath("/payroll/attendance-source"); revalidatePath("/payroll");
     const duplicates=result.duplicateHandled ? ` ${result.duplicateHandled} duplicate group(s) handled automatically; inspect their history.` : "";
     if(result.duplicateSyncPending)return `Duplicate corrections were confirmed, but the follow-up sync did not finish.${duplicates} Sync this period again before refreshing DTR. Payroll was not recomputed.`;
-    return `Sync complete: ${result.received} received, ${result.projected} punches updated, ${result.unmatched} unmatched, ${result.withheld} withheld, ${result.boundaryReview} boundary reviews, ${result.clearedEmployees} cleared employee-periods, ${result.lateChanges} late changes. Counts can overlap.${duplicates} Resolve issues, then refresh DTR summaries.`;
+    const message = result.dtr === "refreshed" ? "Provisional DTR totals updated. Review before refreshing payroll inputs." : result.dtr === "protected" ? "Protected totals unchanged." : result.dtr === "failed" ? "DTR refresh failed. Retry Sync Now." : "Review the DTR and resolve any outstanding issues.";
+    return `Sync complete: ${result.received} received, ${result.projected} punches updated, ${result.unmatched} unmatched, ${result.withheld} withheld, ${result.boundaryReview} boundary reviews, ${result.clearedEmployees} cleared employee-periods, ${result.lateChanges} late changes. Counts can overlap.${duplicates} ${message}`;
   });
 }
 export async function saveAttendanceSourceMappingAction(sourceId: string, employeeId: string, reason: string, version?: string, nameDifferencesAcknowledged = false) {

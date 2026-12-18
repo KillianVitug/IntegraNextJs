@@ -515,14 +515,15 @@ export function PayrollReportPageClient({
   }, [accountCodeOptions, selectedAccountCode, selectedReportType]);
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-6 pb-12 [&_button]:min-h-11">
       <PayrollPageNav
         context={{periodId:selectedPeriod?.id,year:selectedPeriod?.startDate.slice(0,4),runId:selectedRun?.id,group:selectedRun?.payrollGroup??undefined}}
         activeSection="report"
-        title="Payroll Report"
-        description="Review selected-run department, net pay, allowance, deduction, contribution, account-code, and agency reports."
+        title="Detailed payroll reports"
+        description="Review stored figures for the selected run by department, employee, earning, deduction, contribution, account code, and agency."
         periodCode={selectedPeriod?.code}
-        runLabel={selectedRun ? `#${selectedRun.runNumber} (${selectedRun.status})` : null}
+        groupLabel={selectedRun?.payrollGroup === "Monthly" ? "Monthly salary" : selectedRun?.payrollGroup === "Daily" ? "Daily payroll" : null}
+        runLabel={selectedRun ? `#${selectedRun.runNumber} (${selectedRun.status})${selectedRun.branchLabel ? " / "+selectedRun.branchLabel : ""}` : null}
       />
 
       {!selectedRun ? (
@@ -538,7 +539,7 @@ export function PayrollReportPageClient({
         <>
           <Card>
             <CardHeader className="pb-3">
-              <CardTitle>Selected Run</CardTitle>
+              <CardTitle>Selected run summary</CardTitle>
               <CardDescription>
                 Reports are loaded from stored payroll run snapshots.
               </CardDescription>
@@ -669,14 +670,14 @@ export function PayrollReportPageClient({
                   </CardDescription>
                 </CardHeader>
                 <CardContent className="grid grid-cols-2 gap-3 md:grid-cols-4">
-                  <StatCard label="SSS Employee" value={formatMoney(agencySummary.sssEmployee)} />
-                  <StatCard label="SSS Employer" value={formatMoney(agencySummary.sssEmployer)} />
+                  <StatCard label="SSS employee share" value={formatMoney(agencySummary.sssEmployee)} />
+                  <StatCard label="SSS employer share" value={formatMoney(agencySummary.sssEmployer)} />
                   <StatCard label="SSS EC" value={formatMoney(agencySummary.sssEc)} />
-                  <StatCard label="PhilHealth Employee" value={formatMoney(agencySummary.philhealthEmployee)} />
-                  <StatCard label="PhilHealth Employer" value={formatMoney(agencySummary.philhealthEmployer)} />
-                  <StatCard label="Pag-IBIG Employee" value={formatMoney(agencySummary.pagibigEmployee)} />
-                  <StatCard label="Pag-IBIG Employer" value={formatMoney(agencySummary.pagibigEmployer)} />
-                  <StatCard label="Withholding Tax" value={formatMoney(agencySummary.withholdingTax)} />
+                  <StatCard label="PhilHealth employee share" value={formatMoney(agencySummary.philhealthEmployee)} />
+                  <StatCard label="PhilHealth employer share" value={formatMoney(agencySummary.philhealthEmployer)} />
+                  <StatCard label="Pag-IBIG employee share" value={formatMoney(agencySummary.pagibigEmployee)} />
+                  <StatCard label="Pag-IBIG employer share" value={formatMoney(agencySummary.pagibigEmployer)} />
+                  <StatCard label="Withholding tax" value={formatMoney(agencySummary.withholdingTax)} />
                 </CardContent>
               </Card>
             </>
@@ -812,16 +813,16 @@ function ContributionReportTable({
           <TableRow>
             <TableHead>Employee No</TableHead>
             <TableHead>Employee</TableHead>
-            <TableHead>SSS</TableHead>
-            <TableHead>SSS ER</TableHead>
+            <TableHead>SSS employee</TableHead>
+            <TableHead>SSS employer</TableHead>
             <TableHead>SSS EC</TableHead>
-            <TableHead>PhilHealth</TableHead>
-            <TableHead>PHIC ER</TableHead>
-            <TableHead>Pag-IBIG</TableHead>
-            <TableHead>HDMF ER</TableHead>
-            <TableHead>PERAA</TableHead>
-            <TableHead>PERAA ER</TableHead>
-            <TableHead>Tax</TableHead>
+            <TableHead>PhilHealth employee</TableHead>
+            <TableHead>PhilHealth employer</TableHead>
+            <TableHead>Pag-IBIG employee</TableHead>
+            <TableHead>Pag-IBIG employer</TableHead>
+            <TableHead>PERAA employee</TableHead>
+            <TableHead>PERAA employer</TableHead>
+            <TableHead>Withholding tax</TableHead>
             <TableHead>Total</TableHead>
           </TableRow>
         </TableHeader>

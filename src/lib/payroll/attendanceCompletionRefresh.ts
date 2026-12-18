@@ -1,3 +1,4 @@
+import { coversEmployee } from "./dailyBranches";
 import "server-only";
 import { and, eq, inArray, sql } from "drizzle-orm";
 import { z } from "zod";
@@ -35,8 +36,8 @@ export async function refreshAttendanceDecisionDtr(raw: z.input<typeof inputSche
     if (!relevantPlans.length) throw new PayrollValidationError("This period is not affected by the selected attendance decisions.");
     const version = await attendancePayrollSnapshot(tx, period.id);
     const base = { periodId: period.id, version, planIds, affectedTargets: [], summariesRebuilt: 0 };
-    const posted = await tx.select({ id: payrollRuns.id }).from(payrollRuns).where(and(eq(payrollRuns.payrollPeriodId, period.id), eq(payrollRuns.status, "Posted"), sql`coalesce(${payrollRuns.inputSnapshot}->>'payrollGroup','Legacy') <> 'Monthly'`)).limit(1);
-    if (period.status !== "Open" || posted.length) return { ...base, refreshed: false, adjustmentRequired: true };
+    const posted = await tx.select({ snapshot: payrollRuns.inputSnapshot }).from(payrollRuns).where(and(eq(payrollRuns.payrollPeriodId, period.id), eq(payrollRuns.status, "Posted"), sql`coalesce(${payrollRuns.inputSnapshot}->>'payrollGroup','Legacy') <> 'Monthly'`));
+    if (period.status !== "Open" || posted.some(run=>relevantPlans.some(plan=>coversEmployee(run.snapshot,plan.employeeId)))) return { ...base, refreshed: false, adjustmentRequired: true };
     const receipts = await tx.select({ details: workHistory.details }).from(workHistory).where(and(eq(workHistory.action, ATTENDANCE_DECISION_DTR_REFRESHED), sql`${workHistory.details}->>'periodId'=${period.id}`, sql`${workHistory.details}->>'batchId'=${input.batchId}`));
     if (receipts.some(({details}) => { const receipt = details as {version?:string|null;planIds?:string[]}; return receipt.version === version && Array.isArray(receipt.planIds) && planIds.every(id => receipt.planIds!.includes(id)); })) return { ...base, refreshed: false, adjustmentRequired: false };
     const treatments = await tx.select().from(workTreatments).where(and(eq(workTreatments.periodId, period.id), inArray(workTreatments.planId, planIds)));

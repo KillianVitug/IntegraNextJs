@@ -4,6 +4,7 @@ import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useState } from "react";
 import { logoutAction } from "@/app/actions/authAction";
+import { ModeToggle } from "@/components/ModeToggle";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import {
@@ -120,23 +121,26 @@ export function SideBar({ items, userLabel, showLogout = false }: Props) {
           })}
 
           {showLogout && (
-            <form action={logoutAction} className="mt-auto">
-              <Button
-                variant="ghost"
-                aria-label="LogOut"
-                title="LogOut"
-                size="sm"
-                className="w-full justify-start"
-                type="submit"
-              >
-                <div className="flex items-center gap-2">
-                  <LogOut className="h-4 w-4" />
-                  <span className="app-sidebar-label">
-                    {!collapsed && "Logout"}
-                  </span>
-                </div>
-              </Button>
-            </form>
+            <div className="mt-auto space-y-1.5">
+              <ModeToggle sidebar />
+              <form action={logoutAction}>
+                <Button
+                  variant="ghost"
+                  aria-label="LogOut"
+                  title="LogOut"
+                  size="sm"
+                  className="w-full justify-start"
+                  type="submit"
+                >
+                  <div className="flex items-center gap-2">
+                    <LogOut className="h-4 w-4" />
+                    <span className="app-sidebar-label">
+                      {!collapsed && "Logout"}
+                    </span>
+                  </div>
+                </Button>
+              </form>
+            </div>
           )}
         </div>
 

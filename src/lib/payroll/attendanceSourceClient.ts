@@ -18,11 +18,16 @@ export function manilaWallTime(instant: string) {
   return { date: wall.slice(0, 10), time: wall.slice(11, 23), timestamp: wall.slice(0, 23).replace("T", " ") };
 }
 export const sourceDayOffset = (date: string, days: number) => new Date(Date.parse(date + "T00:00:00Z") + days * 86400000).toISOString().slice(0, 10);
-export async function pullAttendanceSource(options: { origin: string; token: string; from: string; through: string; fetcher?: typeof fetch; version?: 2 | 3 }) {
-  assertDateRange(options.from, options.through);
+export function attendanceSourceOrigin(options: { origin: string; token: string }) {
   const origin = new URL(options.origin);
   if (origin.protocol !== "https:" || origin.username || origin.password || origin.search || origin.hash || origin.pathname !== "/") throw Error("Configure an HTTPS attendance origin");
   if (options.token.length < 32) throw Error("Attendance server credential is missing");
+  return origin;
+}
+
+export async function pullAttendanceSource(options: { origin: string; token: string; from: string; through: string; fetcher?: typeof fetch; version?: 2 | 3 }) {
+  assertDateRange(options.from, options.through);
+  const origin = attendanceSourceOrigin(options);
   const records: SourcePunch[] = []; let cursor: string | null = null; let lastId = "";
   for (let page = 0; page < 250; page++) {
     const url = new URL("/v1/payroll/attendance", origin);

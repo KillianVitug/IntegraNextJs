@@ -1,3 +1,4 @@
+import { parseBranches,selectDailyBranches } from "@/lib/payroll/dailyBranches";
 import { findComputeReceipt } from "@/lib/payroll/computeReceipt";
 import { getCurrentAuthContext, hasPermission } from "@/lib/auth/server";
 import { AUTH_PERMISSIONS } from "@/lib/auth/permissions";
@@ -31,7 +32,7 @@ export async function GET(request:Request) {
    case "compute-receipt": {
     const group=params.get("group"),requestId=params.get("requestId")??"";
     if(!["Daily","Monthly"].includes(group??"")||!uuid.test(requestId))return Response.json({error:"Select a valid calculation request."},{status:400,headers});
-    result=await findComputeReceipt(auth.accountId,{requestId,periodId,group:group as "Daily"|"Monthly",bypass:params.get("bypass")==="true"});break;
+    result=await findComputeReceipt(auth.accountId,{requestId,periodId,branchIds:parseBranches(params.get("branches")),expectedRunId:params.get("expectedRunId"),group:group as "Daily"|"Monthly",bypass:params.get("bypass")==="true"});break;
    }
    case "workbench": result=await loadWorkBoard(periodId);break;
    case "progress": result=await loadWorkProgress(periodId);break;
@@ -40,13 +41,17 @@ export async function GET(request:Request) {
     if(!uuid.test(employeeId))return Response.json({error:"Select an employee."},{status:400,headers});
     result=(await workEmployees(periodId,db,undefined,undefined,employeeId))[0]??null;break;
    }
-   case "readiness": result=await loadAttendanceReadiness(periodId);break;
+   case "readiness": {
+    const branches=parseBranches(params.get("branches"));
+    const members=branches?Object.keys((await selectDailyBranches(periodId,branches)).assignments):undefined;
+    result=await loadAttendanceReadiness(periodId,undefined,0,!branches,members);break;
+   }
    case "sync-history": result=await db.select({id:attendanceSourceRuns.id,state:attendanceSourceRuns.state,startedAt:attendanceSourceRuns.startedAt,completedAt:attendanceSourceRuns.completedAt,counts:attendanceSourceRuns.counts,error:attendanceSourceRuns.error}).from(attendanceSourceRuns).where(eq(attendanceSourceRuns.payrollPeriodId,periodId)).orderBy(desc(attendanceSourceRuns.startedAt)).limit(30);break;
    case "matching": result=await loadMatchBoard(db);break;
    case "duplicates": result=await loadDuplicateBoard(periodId);break;
    case "preflight":
     if(!["Daily","Monthly"].includes(params.get("group")??""))return Response.json({error:"Select a payroll group."},{status:400,headers});
-    result=await preflightPayroll(periodId,{payrollGroup:params.get("group") as "Daily"|"Monthly",persist:false,bypassTemporaryReadinessCategories:params.get("bypass")==="true"});break;
+    result=await preflightPayroll(periodId,{branchIds:parseBranches(params.get("branches")),payrollGroup:params.get("group") as "Daily"|"Monthly",persist:false,bypassTemporaryReadinessCategories:params.get("bypass")==="true"});break;
    default:return Response.json({error:"Unknown payroll view."},{status:400,headers});
   }
   return Response.json(result,{headers});

@@ -14,13 +14,14 @@ export type ManagerAttendanceDay = {
   scheduledMinutes: number; workedMinutes: number; regularMinutes: number;
   lateMinutes: number; undertimeMinutes: number; overtimeMinutes: number;
   hasTimeOverride: boolean;
-  overtimeApprovalOnFile: boolean; approvedLeave: boolean; leaveCoverage: ManagerLeaveCoverage; reviewedNoWork: boolean;
+  overtimeApprovalOnFile: boolean; approvedLeave: boolean; leaveCoverage: ManagerLeaveCoverage; reviewedNoWork: boolean; markedAbsent?: boolean;
   held: boolean; correctedAt: string | null;
   findings: ManagerFinding[]; needsAction: boolean;
   punches: Array<{ id: string; type: "IN" | "OUT" | "UNSPECIFIED"; at: string; included: boolean; state: "effective" | "pending" | "resolved" | "voided" | "excluded" }>;
 };
-export type ManagerOverviewEmployee = { employeeId: string; employeeNo: string; name: string; actionDays: number; days: ManagerAttendanceDay[] };
+export type ManagerOverviewEmployee = { isSelf?: boolean; employeeId: string; employeeNo: string; name: string; actionDays: number; days: ManagerAttendanceDay[] };
 export type ManagerAttendanceOverview = {
+  canManageDtrCorrections?: boolean;
   departments: Array<{ id: number; name: string }>;
   departmentId: number | null;
   periods: Array<{ id: string; code: string; startDate: string; endDate: string }>;

@@ -1,7 +1,7 @@
-import { and, desc, eq, gte, lte, or, sql } from "drizzle-orm";
+import { and, desc, eq, gte, inArray, lte, or, sql } from "drizzle-orm";
 import { db, type DbClient } from "@/db";
 import { attendanceSourcePeriods, attendanceSourceRuns, attendanceSourceMappings, attendanceSourceEvents, attendanceSourceProjections, attendanceSourceIdentities, attendanceResolutions } from "@/db/attendanceSourceSchema";
-import { attendanceImportBatches, attendanceRawLogs, payrollRunEvents } from "@/db/schema";
+import { adminAuditEvents, attendanceImportBatches, attendanceRawLogs, payrollRunEvents } from "@/db/schema";
 import { workTreatments, workHistory } from "@/db/attendanceWorkbenchSchema";
 import { resolutionDigest } from "./attendanceResolution";
 import { sourceDayOffset } from "./attendanceSourceClient";
@@ -27,21 +27,42 @@ export function attendanceSourceDateFilter(start: string, end: string) {
   const dates=or(original,and(eq(attendanceImportBatches.sourceFormat,"API"),gte(attendanceRawLogs.logDate,sourceDayOffset(start,-1)),lte(attendanceRawLogs.logDate,sourceDayOffset(end,1))));
   return process.env.ATTENDANCE_WORKBENCH_ENABLED==="true"?and(dates,sql`not exists(select 1 from attendance_work_exclusions x where x.raw_log_id=${attendanceRawLogs.id} and x.active)`):dates;
 }
-export async function attendanceSourceVersion(periodId: string, database: DbClient = db) {
+// Older connector-only installations can run without the workbench schema.
+export async function hasDecisionTables(database:DbClient) {
+  const result=await database.execute(sql`select to_regclass('public.attendance_work_treatments') is not null as installed`);
+  return result.rows[0]?.installed===true;
+}
+
+// A local decision also produces an API-format import batch. Only batches
+// backed by an actual manager plan are exempt from the disconnected API guard.
+export async function managerDecisionVersion(periodId:string,database:DbClient) {
+  if (!await hasDecisionTables(database)) return null;
+  const rows=await database.select({id:workTreatments.id,version:workTreatments.version})
+    .from(workTreatments).where(and(eq(workTreatments.periodId,periodId),eq(workTreatments.active,true),
+      sql`exists (select 1 from attendance_work_plans p join attendance_work_batches b on b.id=p.batch_id
+        where p.id=${workTreatments.planId} and b.actor like 'manager:%')`)).orderBy(workTreatments.id);
+  return rows.length ? resolutionDigest(rows) : null;
+}
+
+export async function attendanceSourceVersion(periodId: string, database: DbClient = db): Promise<string|null> {
   if(process.env.ATTENDANCE_WORKBENCH_ENABLED==="true")return attendancePayrollSnapshot(database,periodId);
-  if (process.env.ATTENDANCE_SOURCE_ENABLED !== "true") return null;
+  return sourceVersionWithDecisions(periodId,database,await managerDecisionVersion(periodId,database));
+}
+
+async function sourceVersionWithDecisions(periodId:string,database:DbClient,local:string|null) {
+  if (process.env.ATTENDANCE_SOURCE_ENABLED !== "true") return local;
   const [run] = await database.select().from(attendanceSourceRuns).where(and(eq(attendanceSourceRuns.payrollPeriodId, periodId), eq(attendanceSourceRuns.state, "Complete"))).orderBy(desc(attendanceSourceRuns.startedAt)).limit(1);
-  return run?.id ?? null;
+  return local ? resolutionDigest([run?.id??null,local]) : run?.id ?? null;
 }
 export async function confirmAttendanceSourceSummaryRefresh(tx: DbClient, periodId: string, version: string | null, completedWholePeriod = true) {
-  if (process.env.ATTENDANCE_SOURCE_ENABLED !== "true" && process.env.ATTENDANCE_WORKBENCH_ENABLED !== "true") return;
+  if (process.env.ATTENDANCE_SOURCE_ENABLED !== "true" && process.env.ATTENDANCE_WORKBENCH_ENABLED !== "true" && !version && !await managerDecisionVersion(periodId,tx)) return;
   await tx.execute(sql`select pg_advisory_xact_lock(73612849)`);
   const [state] = await tx.select().from(attendanceSourcePeriods).where(eq(attendanceSourcePeriods.payrollPeriodId, periodId));
   if (await attendanceSourceVersion(periodId, tx) !== version) throw new PayrollValidationError("Attendance changed while summaries were loading. Refresh again.");
-  if(completedWholePeriod && process.env.ATTENDANCE_WORKBENCH_ENABLED==="true") await tx.insert(workHistory).values({actor:"system:DTR refresh",action:"DTR inputs refreshed",details:{periodId,version}});
+  if(completedWholePeriod && (process.env.ATTENDANCE_WORKBENCH_ENABLED==="true" || await managerDecisionVersion(periodId,tx))) await tx.insert(workHistory).values({actor:"system:DTR refresh",action:"DTR inputs refreshed",details:{periodId,version}});
   if (state && completedWholePeriod) await tx.update(attendanceSourcePeriods).set({ summariesRunId: state.inputRunId }).where(eq(attendanceSourcePeriods.payrollPeriodId, periodId));
 }
-export async function assertAttendanceSourceReady(periodId: string, database: DbClient = db) {
+export async function assertAttendanceSourceReady(periodId: string, database: DbClient = db, members?:string[]) {
   if(process.env.ATTENDANCE_WORKBENCH_ENABLED==="true"){
     const [state]=await database.select().from(attendanceSourcePeriods).where(eq(attendanceSourcePeriods.payrollPeriodId,periodId));
     if(state&&state.inputRunId!==state.summariesRunId)throw new PayrollValidationError("Approved attendance inputs need DTR refresh before payroll computation. Missing phone uploads do not block this refresh.");
@@ -53,14 +74,25 @@ export async function assertAttendanceSourceReady(periodId: string, database: Db
     }
     return version;
   }
+  const local = await managerDecisionVersion(periodId,database);
+  if (local) {
+    const version = await sourceVersionWithDecisions(periodId,database,local);
+    const [receipt] = await database.select({id:workHistory.id}).from(workHistory).where(and(
+      eq(workHistory.action,"DTR inputs refreshed"),sql`${workHistory.details}->>'periodId'=${periodId}`,
+      sql`${workHistory.details}->>'version'=${version}`)).limit(1);
+    if(!receipt)throw new PayrollValidationError("Approved manager attendance needs a full DTR refresh before payroll calculation.");
+  }
   const required = attendanceApiRequired(periodId);
   if (process.env.ATTENDANCE_SOURCE_ENABLED !== "true") {
     // Existing base tables remain available before connector migration. Compare
     // enum text so legacy databases without the API enum value remain compatible.
     const [apiBatch] = await database.select({ id: attendanceImportBatches.id }).from(attendanceImportBatches)
-      .where(and(eq(attendanceImportBatches.payrollPeriodId, periodId), sql`${attendanceImportBatches.sourceFormat}::text = 'API'`)).limit(1);
+      .where(and(eq(attendanceImportBatches.payrollPeriodId, periodId), sql`${attendanceImportBatches.sourceFormat}::text = 'API'`,
+        local ? sql`not exists(select 1 from attendance_work_plans p join attendance_work_batches b on b.id=p.batch_id
+          where b.actor like 'manager:%' and p.state='Resolved' and
+          ${attendanceImportBatches.sourceFileName}='admin-decision:'||p.id::text||':'||${attendanceImportBatches.payrollPeriodId}::text)` : undefined)).limit(1);
     if (required || apiBatch) throw new PayrollValidationError("This period requires attendance API input, but the connection is disabled. Ask the administrator to restore the connection, then sync the period.");
-    return null;
+    return local;
   }
   const [latest] = await database.select().from(attendanceSourceRuns).where(eq(attendanceSourceRuns.payrollPeriodId, periodId)).orderBy(desc(attendanceSourceRuns.startedAt)).limit(1);
   const [run] = await database.select().from(attendanceSourceRuns).where(and(eq(attendanceSourceRuns.payrollPeriodId, periodId), eq(attendanceSourceRuns.state, "Complete"))).orderBy(desc(attendanceSourceRuns.startedAt)).limit(1);
@@ -68,7 +100,7 @@ export async function assertAttendanceSourceReady(periodId: string, database: Db
   if (resolutionChanges.length) throw new AttendanceSourceIssue("RESOLUTION_CHANGED","Attendance resolutions need approval or changed after this pull. Resolve pending cases, sync again and refresh DTR before continuing payroll.",true);
   if (!run) {
     if (latest || required) throw new PayrollValidationError("This period has no successful attendance API sync. Open Attendance connection and sync the whole period before computing payroll.");
-    return null;
+    return local ? resolutionDigest([null,local]) : null;
   }
   if (latest && latest.state !== "Complete" && latest.startedAt >= run.startedAt) throw new PayrollValidationError("The latest attendance sync has not completed successfully. Retry it in Attendance connection before continuing payroll.");
   const changedMappings = await database.select({ sourceId: attendanceSourceMappings.sourceEmployeeId })
@@ -89,19 +121,30 @@ export async function assertAttendanceSourceReady(periodId: string, database: Db
   const [state] = await database.select().from(attendanceSourcePeriods).where(eq(attendanceSourcePeriods.payrollPeriodId, periodId));
   const counts = run?.counts as Record<string, number> | null;
   if(process.env.ATTENDANCE_WORKBENCH_ENABLED==="true")await (await import("./attendanceWorkbenchDelivery")).assertWorkbenchReady(periodId,database);
-  if (!counts || counts.unmatched || counts.withheld || counts.lateChanges || counts.boundaryReview || counts.clearedEmployees) throw new PayrollValidationError(`Attendance source has unresolved exceptions: ${counts?.unmatched ?? 0} unmatched, ${counts?.withheld ?? 0} withheld, ${counts?.boundaryReview ?? 0} boundary reviews, ${counts?.clearedEmployees ?? 0} cleared employee-periods and ${counts?.lateChanges ?? 0} late changes. Open Attendance connection, resolve the listed issues and sync again. Counts can overlap.`);
+  let unrelated=false;
+  if(members?.length && counts && !counts.unmatched && !counts.boundaryReview && (counts.withheld||counts.lateChanges||counts.clearedEmployees)){
+    const [event]=await database.select({details:adminAuditEvents.details}).from(adminAuditEvents)
+      .where(and(eq(adminAuditEvents.entityId,run.id),eq(adminAuditEvents.action,"attendance.api_reconciled"))).limit(1);
+    const issues=event?.details ? JSON.parse(event.details).issueEmployees : null;
+    unrelated=Array.isArray(issues)&&issues.length>0&&issues.every(id=>typeof id==="string"&&!members.includes(id));
+  }
+  if (!unrelated && (!counts || counts.unmatched || counts.withheld || counts.lateChanges || counts.boundaryReview || counts.clearedEmployees)) throw new PayrollValidationError(`Attendance source has unresolved exceptions: ${counts?.unmatched ?? 0} unmatched, ${counts?.withheld ?? 0} withheld, ${counts?.boundaryReview ?? 0} boundary reviews, ${counts?.clearedEmployees ?? 0} cleared employee-periods and ${counts?.lateChanges ?? 0} late changes. Open Attendance connection, resolve the listed issues and sync again. Counts can overlap.`);
   if (state && state.inputRunId !== state.summariesRunId) throw new PayrollValidationError("Attendance API input changed. Refresh attendance summaries before computing payroll.");
-  return run.id;
+  return local ? resolutionDigest([run.id,local]) : run.id;
 }
-export async function confirmAttendanceSourcePayrollInput(tx: DbClient, periodId: string, version: string | null) {
+export async function confirmAttendanceSourcePayrollInput(tx: DbClient, periodId: string, version: string | null,members?:string[]) {
   await lockAttendancePayrollInput(tx);
-  if (await assertAttendanceSourceReady(periodId, tx) !== version) throw new PayrollValidationError("Attendance changed while payroll was computing. Refresh summaries and recompute.");
+  if (await assertAttendanceSourceReady(periodId, tx,members) !== version) throw new PayrollValidationError("Attendance changed while payroll was computing. Refresh summaries and recompute.");
 }
 
 // Store the durable input version in the existing Computed audit event. An unchanged
 // repeat pull need not force a recompute; changed input always has a new inputRunId.
 export async function attendancePayrollSnapshot(tx: DbClient, periodId: string) {
-  if (process.env.ATTENDANCE_SOURCE_ENABLED !== "true" && process.env.ATTENDANCE_WORKBENCH_ENABLED !== "true") return null;
+  if (process.env.ATTENDANCE_WORKBENCH_ENABLED !== "true") {
+    const local = await managerDecisionVersion(periodId,tx);
+    if (local) return sourceVersionWithDecisions(periodId,tx,local);
+    if (process.env.ATTENDANCE_SOURCE_ENABLED !== "true") return null;
+  }
   const [state] = await tx.select().from(attendanceSourcePeriods).where(eq(attendanceSourcePeriods.payrollPeriodId, periodId));
   if(process.env.ATTENDANCE_WORKBENCH_ENABLED==="true"){
     const decisions=await tx.select({id:workTreatments.id,version:workTreatments.version}).from(workTreatments).where(and(eq(workTreatments.periodId,periodId),eq(workTreatments.active,true)));
@@ -110,9 +153,29 @@ export async function attendancePayrollSnapshot(tx: DbClient, periodId: string) 
   return state?.inputRunId ?? null;
 }
 
-export async function assertAttendancePayrollSnapshot(tx: DbClient, periodId: string, payrollRunId: string) {
-  await assertAttendanceSourceReady(periodId, tx);
-  const inputRunId = await attendancePayrollSnapshot(tx, periodId);
+// Branch runs retain the exact payable projection and decision versions for
+// their roster. A later upload for another branch must not invalidate approval.
+export async function runAttendanceVersion(tx: DbClient,periodId:string,members?:string[]) {
+  if(!members?.length)return attendancePayrollSnapshot(tx,periodId);
+  const decisions=await hasDecisionTables(tx) ? await tx.select({id:workTreatments.id,version:workTreatments.version})
+    .from(workTreatments).where(and(eq(workTreatments.periodId,periodId),eq(workTreatments.active,true),
+      inArray(workTreatments.employeeId,members))).orderBy(workTreatments.id) : [];
+  const source=process.env.ATTENDANCE_SOURCE_ENABLED==="true" ? await tx.select({
+    employee:attendanceSourceProjections.employeeId,event:attendanceSourceProjections.eventId,
+    log:attendanceSourceProjections.rawLogId,hash:attendanceSourceProjections.payloadHash
+  }).from(attendanceSourceProjections).where(and(eq(attendanceSourceProjections.payrollPeriodId,periodId),
+    inArray(attendanceSourceProjections.employeeId,members),sql`${attendanceSourceProjections.rawLogId} is not null`))
+    .orderBy(attendanceSourceProjections.eventId) : [];
+  const logs=await tx.select({id:attendanceRawLogs.id,hash:attendanceRawLogs.normalizedHash,employee:attendanceRawLogs.employeeId})
+    .from(attendanceRawLogs).innerJoin(attendanceImportBatches,eq(attendanceImportBatches.id,attendanceRawLogs.batchId))
+    .where(and(eq(attendanceImportBatches.payrollPeriodId,periodId),inArray(attendanceRawLogs.employeeId,members)))
+    .orderBy(attendanceRawLogs.id);
+  return resolutionDigest([periodId,[...members].sort(),decisions,source,logs]);
+}
+
+export async function assertAttendancePayrollSnapshot(tx: DbClient, periodId: string, payrollRunId: string,members?:string[]) {
+  await assertAttendanceSourceReady(periodId, tx,members);
+  const inputRunId = await runAttendanceVersion(tx, periodId,members);
   if (!inputRunId) return;
   const [event] = await tx.select({ notes: payrollRunEvents.notes }).from(payrollRunEvents)
     .where(and(eq(payrollRunEvents.payrollRunId, payrollRunId), eq(payrollRunEvents.eventType, "Computed")))

@@ -35,6 +35,16 @@ async function main() {
   assert.equal(failed.status, 503);
   assert.ok(!(await failed.text()).includes("synthetic-private-diagnostic"));
 
+  const attempted: string[] = [];
+  const partial = await runAttendanceSchedule(request(), {...options, syncPeriod: async period => {
+    attempted.push(period);
+    if (period === "period-1") throw Error("busy");
+    return {dtr: "failed"};
+  }});
+  assert.equal(partial.status, 503);
+  assert.deepEqual(attempted, ["period-1","period-2"]);
+  assert.equal((await partial.json()).failed, 2);
+
   // Exercise the real route adapters on their no-database rejection paths.
   process.env.ATTENDANCE_SOURCE_ENABLED = "true";
   process.env.CRON_SECRET = secret;

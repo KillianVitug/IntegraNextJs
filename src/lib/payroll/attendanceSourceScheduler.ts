@@ -31,7 +31,20 @@ export async function runAttendanceSchedule(request: Request, options: ScheduleO
     const periods = await options.periodIds();
     if (periods.length > 24) return respond({ error: "Too many recent periods for one scheduled reconciliation; partition the schedule" }, 503);
     const results = [];
-    for (const periodId of periods) results.push(await options.syncPeriod(periodId, actor));
+    let failed = 0;
+    for (const periodId of periods) {
+      try {
+        const result = await options.syncPeriod(periodId, actor);
+        results.push(result);
+        if (result && typeof result === "object" && "dtr" in result &&
+          (result.dtr === "failed" || result.dtr === "retry")) failed++;
+      } catch {
+        // A concurrent manual pull or source failure in one period must
+        // not starve the more recent periods later in the schedule.
+        failed++;
+      }
+    }
+    if (failed) return respond({error: "Reconciliation incomplete; inspect sync history", failed}, 503);
     return respond({ completed: results.length, results });
   } catch {
     // Prior periods may have committed. The reconciler safely handles a later retry.

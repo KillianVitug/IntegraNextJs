@@ -1,29 +1,35 @@
-import { migrate } from "drizzle-orm/neon-http/migrator";
-import { drizzle } from "drizzle-orm/neon-http";
-import { neon } from "@neondatabase/serverless";
-import * as schema from "./schema"; // Adjust path as needed
+import { neonConfig, Pool } from "@neondatabase/serverless";
 import { config } from "dotenv";
+import ws from "ws";
+import { migrateRelease } from "./releaseMigrations.mjs";
 
-
-
-config({ path: ".env.local" });
-
-// Use HTTP client instead of pool
-const sql = neon(process.env.DATABASE_URL!);
-
-// Create the Drizzle DB for migration with HTTP client
-const db = drizzle(sql, { schema });
-
-const main = async () => {
+async function main() {
+  config({ path: ".env.local" });
+  if (!process.env.DATABASE_URL) throw new Error("Missing DATABASE_URL");
+  neonConfig.webSocketConstructor = ws;
+  const pool = new Pool({ connectionString: process.env.DATABASE_URL });
   try {
-    await migrate(db, {
-      migrationsFolder: "src/db/migrations",
-    });
-    console.log("Migration Complete");
-  } catch (error) {
-    console.error("Error during migration", error);
-    process.exit(1);
+    const client = await pool.connect();
+    try {
+      await client.query("BEGIN");
+      const count = await migrateRelease({
+        query: (sql: string, params?: unknown[]) => client.query(sql, params),
+        exec: (sql: string) => client.query(sql),
+      }, process.argv.find(arg => arg.startsWith("--reviewed-through="))?.split("=")[1]);
+      await client.query("COMMIT");
+      console.log("Migrations applied", count);
+    } catch (error) {
+      await client.query("ROLLBACK");
+      throw error;
+    } finally {
+      client.release();
+    }
+  } finally {
+    await pool.end();
   }
-};
+}
 
-main();
+main().catch(error => {
+  console.error("Migration stopped", error.code ?? error.message);
+  process.exitCode = 1;
+});

@@ -890,6 +890,20 @@
       "when": 1792635069374,
       "tag": "0130_phase1_auth_otp_retirement",
       "breakpoints": true
+    },
+    {
+      "idx": 131,
+      "version": "7",
+      "when": 1797392793383,
+      "tag": "0131_manager_dtr_access",
+      "breakpoints": true
+    },
+    {
+      "idx": 132,
+      "version": "7",
+      "when": 1797480000000,
+      "tag": "0132_daily_branch_runs",
+      "breakpoints": true
     }
   ]
 }

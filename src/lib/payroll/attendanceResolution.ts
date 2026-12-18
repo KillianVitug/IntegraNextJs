@@ -1,3 +1,4 @@
+import { coversEmployee, savedBranches } from "./dailyBranches";
 import "server-only";
 import { createHash, randomUUID } from "node:crypto";
 import { and, desc, eq, inArray, sql } from "drizzle-orm";
@@ -56,7 +57,7 @@ async function resolutionPeopleForRecords(database: DbClient, period: { id: stri
   });
 }
 
-export async function loadAttendanceReadiness(periodId: string, database: DbClient = db, historyPage = 0, includeDetails = true): Promise<AttendanceReadiness> {
+export async function loadAttendanceReadiness(periodId: string, database: DbClient = db, historyPage = 0, includeDetails = true, members?:string[]): Promise<AttendanceReadiness> {
   enabled(); if (!uuid.test(periodId)) fail("Select a payroll period.");
   const [period] = await database.select().from(payrollPeriods).where(eq(payrollPeriods.id, periodId));
   if (!period) fail("Payroll period not found.");
@@ -65,26 +66,26 @@ export async function loadAttendanceReadiness(periodId: string, database: DbClie
     database.select().from(periods).where(eq(periods.payrollPeriodId, periodId)),
     includeDetails ? resolutionPeople(database, { id: period.id, startDate: period.startDate, endDate: period.endDate }) : Promise.resolve([]),
     includeDetails ? database.select().from(resolutions).where(eq(resolutions.payrollPeriodId, periodId)).orderBy(desc(resolutions.createdAt), desc(resolutions.id)).limit(51).offset(Math.max(0, Math.min(10000, Math.floor(historyPage))) * 50) : Promise.resolve([]),
-    database.select({ id: payrollRuns.id }).from(payrollRuns).where(and(eq(payrollRuns.payrollPeriodId, periodId), eq(payrollRuns.status, "Posted"),sql`coalesce(${payrollRuns.inputSnapshot}->>'payrollGroup','Legacy') <> 'Monthly'`)).limit(1),
+    database.select({ id: payrollRuns.id }).from(payrollRuns).where(and(eq(payrollRuns.payrollPeriodId, periodId), eq(payrollRuns.status, "Posted"),sql`coalesce(${payrollRuns.inputSnapshot}->>'payrollGroup','Legacy') <> 'Monthly' and ${payrollRuns.inputSnapshot}->'branchScope' is null`)).limit(1),
   ]);
   const blockers: string[] = [];
   let needsSync=!run||run.state!=="Complete";
-  try { await assertAttendanceSourceReady(periodId, database); } catch (error) { if(error instanceof AttendanceSourceIssue)needsSync ||= error.needsSync; if (error instanceof PayrollValidationError) blockers.push(error.message); else throw error; }
+  try { await assertAttendanceSourceReady(periodId, database,members); } catch (error) { if(error instanceof AttendanceSourceIssue)needsSync ||= error.needsSync; if (error instanceof PayrollValidationError) blockers.push(error.message); else throw error; }
   if (!run&&process.env.ATTENDANCE_WORKBENCH_ENABLED!=="true") blockers.push("Sync attendance for this period before continuing.");
   const counts = (run?.counts ?? {}) as Record<string, number>;
   return { periodId, code: period.code, startDate: period.startDate, endDate: period.endDate, periodOpen: period.status === "Open" && !posted.length, runState: run?.state ?? null, syncedAt: run?.completedAt?.toISOString() ?? null, needsSync, summariesOutdated: !!state && state.inputRunId !== state.summariesRunId || blockers.some(b=>/DTR refresh|Refresh attendance summaries/.test(b)), ready: !blockers.length, blockers, counts, people, history: history.slice(0, 50).map(h => ({ id: h.id, sourceId: h.sourceEmployeeId, kind: h.kind, state: h.state, reason: h.reason, evidence: h.evidence, createdAt: h.createdAt.toISOString(), updatedAt: h.updatedAt.toISOString(), actor: h.actorUserId, reviewer: h.reviewerUserId, manualPunches: h.manualPunches as ManualPunch[], eventIds: h.eventIds as string[], result: h.result })), historyHasMore: history.length > 50, sourceCorrectionsEnabled: false };
 }
 
-async function openPeriod(tx: DbClient, id: string) {
+async function openPeriod(tx: DbClient, id: string, employeeId?:string|null) {
   const [period] = await tx.select().from(payrollPeriods).where(eq(payrollPeriods.id, id)).for("update");
   const payroll = await tx.select().from(payrollRuns).where(eq(payrollRuns.payrollPeriodId, id)).for("update");
-  if (!period || period.status !== "Open" || payroll.some(p => p.status === "Posted"&&p.inputSnapshot?.payrollGroup!=="Monthly")) fail("This affects closed or posted payroll. Arrange a linked payroll adjustment before changing the attendance.");
+  if (!period || period.status !== "Open" || payroll.some(p => p.status === "Posted"&&p.inputSnapshot?.payrollGroup!=="Monthly"&&(!savedBranches(p.inputSnapshot)||employeeId===undefined||!!employeeId&&coversEmployee(p.inputSnapshot,employeeId)))) fail("This affects closed or posted payroll. Arrange a linked payroll adjustment before changing the attendance.");
   return { period, payroll };
 }
-export async function invalidateResolutionPeriod(tx: DbClient, periodId: string, actor: string) {
-  const { payroll } = await openPeriod(tx, periodId);
+export async function invalidateResolutionPeriod(tx: DbClient, periodId: string, actor: string, employeeId?:string|null) {
+  const { payroll } = await openPeriod(tx, periodId,employeeId);
   await tx.update(periods).set({ summariesRunId: null }).where(eq(periods.payrollPeriodId, periodId));
-  for (const run of payroll.filter(p => ["Draft", "Reviewed", "Approved"].includes(p.status)&&p.inputSnapshot?.payrollGroup!=="Monthly")) {
+  for (const run of payroll.filter(p => ["Draft", "Reviewed", "Approved"].includes(p.status)&&p.inputSnapshot?.payrollGroup!=="Monthly"&&(!employeeId||coversEmployee(p.inputSnapshot,employeeId)))) {
     await tx.update(payrollRuns).set({ status: "Stale", reviewedAt: null, reviewedByUserId: null, approvedAt: null, approvedByUserId: null, updatedAt: new Date() }).where(eq(payrollRuns.id, run.id));
     await tx.insert(payrollRunEvents).values({ payrollRunId: run.id, actorUserId: actor, eventType: "MarkedStale", fromStatus: run.status, toStatus: "Stale", notes: "Attendance resolution changed. Sync, refresh DTR and recompute before payroll review." });
   }
@@ -99,9 +100,10 @@ export async function proposeAttendanceResolution(tx: DbClient, actor: string, r
   for (const value of [request.reason, request.evidence]) if (typeof value !== "string" || value.trim().length < 3 || value.length > 500) fail("Enter the verification evidence and reason (3–500 characters each).");
   await lockAttendancePayrollInput(tx);
   await tx.select({ id: employees.id }).from(employees).for("share");
-  const { period } = await openPeriod(tx, request.periodId);
+  const { period, payroll } = await openPeriod(tx, request.periodId,null);
   const person = (await resolutionPeople(tx, { id: period.id, startDate: period.startDate, endDate: period.endDate })).find(p => p.sourceId === request.sourceId);
   if (!person || person.version !== request.version) fail("Attendance or the employee match changed. Sync and review the current evidence; nothing was saved.");
+  if(person.employeeId && payroll.some(r=>r.status==="Posted" && r.inputSnapshot?.payrollGroup!=="Monthly" && coversEmployee(r.inputSnapshot,person.employeeId!))) fail("This employee has posted payroll. Use a linked adjustment.");
   if (person.contextOnly) fail("These records are adjacent-day context. Open the period containing the work date to correct them.");
   if (person.resolution && ["Pending", "Approved", "Sending", "Failed"].includes(person.resolution.state)) fail("Review, reverse or reject the existing proposal before creating another.");
   if (!Array.isArray(request.manualPunches) || !Array.isArray(request.eventIds)) fail("Invalid proposal. Refresh the review screen.");
@@ -126,7 +128,7 @@ export async function reviewAttendanceResolution(tx: DbClient, actor: string, id
   const [row] = await tx.select().from(resolutions).where(eq(resolutions.id, id)).for("update");
   if (!row) fail("Proposal not found.");
   if(action==="Approve"&&row.kind.startsWith("Source"))rejectAttendanceSourceMutation();
-  const { period } = await openPeriod(tx, row.payrollPeriodId);
+  const { period } = await openPeriod(tx, row.payrollPeriodId,row.employeeId);
   if (action === "Approve") {
     if (row.state !== "Pending") fail("This proposal has already changed. Refresh the review screen.");
     const person = (await resolutionPeople(tx, { id: period.id, startDate: period.startDate, endDate: period.endDate })).find(p => p.sourceId === row.sourceEmployeeId);
@@ -138,8 +140,8 @@ export async function reviewAttendanceResolution(tx: DbClient, actor: string, id
   const source = action === "Approve" && row.kind.startsWith("Source");
   if (source) {
     const impacted = await tx.selectDistinct({ periodId: projections.payrollPeriodId }).from(projections).where(inArray(projections.eventId, row.eventIds as string[]));
-    for (const p of impacted.sort((a, b) => a.periodId.localeCompare(b.periodId))) await invalidateResolutionPeriod(tx, p.periodId, actor);
-  } else if (action !== "Reject") await invalidateResolutionPeriod(tx, period.id, actor);
+    for (const p of impacted.sort((a, b) => a.periodId.localeCompare(b.periodId))) await invalidateResolutionPeriod(tx, p.periodId, actor,row.employeeId);
+  } else if (action !== "Reject") await invalidateResolutionPeriod(tx, period.id, actor,row.employeeId);
   const state = action === "Reject" ? "Rejected" : action === "Reverse" ? "Reversed" : source ? "Sending" : "Approved";
   await tx.update(resolutions).set({ state, ...(source ? { sourceRequests: (row.sourceRequests as SourceCorrectionRequest[]).map(r => ({ ...r, actor })) } : {}), reviewerUserId: actor, updatedAt: sql`clock_timestamp()`, result: reason.trim() }).where(eq(resolutions.id, id));
   await audit(tx, actor, id, `attendance.resolution_${action.toLowerCase()}`, { previousState: row.state, state, reason });

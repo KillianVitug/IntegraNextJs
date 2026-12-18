@@ -1,10 +1,11 @@
+import { dailyRoster, savedBranches, selectDailyBranches, verifyBranchRun, dailyProtection } from "./dailyBranches";
 import { findComputeReceipt, recordComputeReceipt, validateComputeRequest } from "./computeReceipt";
 import { loadShortfallBalances, assertShortfallRecoveryCurrent, assertShortfallReversal } from "./shortfalls";
 import { allocateShortfallRecovery, recoveryLine, SHORTFALL_POLICY } from "./shortfallModel";
 import { payrollGroup, earningMonth, monthRange, remainingMonthlyLines, runPayrollGroup } from "./payrollGroupModel";
 import { assertPayrollOperator, payrollCents } from "./paymentModel";
 import { monthlyPayouts, payrollGroupsInstalled, postedMonthPayments } from "./payrollGroups";
-import { assertAttendanceSourceReady, confirmAttendanceSourcePayrollInput, lockAttendancePayrollInput, attendancePayrollSnapshot, assertAttendancePayrollSnapshot } from "./attendanceSourceGuard";
+import { assertAttendanceSourceReady, confirmAttendanceSourcePayrollInput, lockAttendancePayrollInput, runAttendanceVersion, assertAttendancePayrollSnapshot } from "./attendanceSourceGuard";
 import { assertPayrollTransition, PayrollValidationError } from "./validation";
 import { db, type DbClient } from "@/db";
 import {
@@ -2949,9 +2950,9 @@ async function assertNoUnresolvedHeldDtrRowsForPayrollTransition(period: {
   code: string;
   startDate: string;
   endDate: string;
-}, database: DbClient = db) {
+}, database: DbClient = db, members?: Set<string>) {
   if(process.env.ATTENDANCE_WORKBENCH_ENABLED==="true")return; // Missing attendance is a warning, not a payroll veto.
-  const unresolvedRows = await getUnresolvedHeldDtrRowsForPeriod(period, database);
+  const unresolvedRows = (await getUnresolvedHeldDtrRowsForPeriod(period, database)).filter(row=>!members || members.has(row.employeeId));
 
   if (unresolvedRows.length === 0) return;
 
@@ -2997,7 +2998,7 @@ export async function getPayrollPeriod(periodId: string) {
   });
 }
 
-export async function loadPayrollCalculation(period: typeof payrollPeriods.$inferSelect, selectedGroup: "Daily" | "Monthly", database: DbClient = db, options: {employeeId?:string;departmentId?:number;allowUnavailable?:boolean} = {}) {
+export async function loadPayrollCalculation(period: typeof payrollPeriods.$inferSelect, selectedGroup: "Daily" | "Monthly", database: DbClient = db, options: {employeeId?:string;departmentId?:number;employeeIds?:string[];allowUnavailable?:boolean} = {}) {
   const holidays = await fetchConfirmedHolidayRowsForRange(
     period.startDate,
     period.endDate, database
@@ -3011,6 +3012,7 @@ export async function loadPayrollCalculation(period: typeof payrollPeriods.$infe
       eq(employees.employeeType, DEFAULT_EMPLOYEE_TYPE),
       isNull(employees.deletedAt),
       options.employeeId ? eq(employees.id, options.employeeId) : undefined,
+      options.employeeIds ? inArray(employees.id,options.employeeIds) : undefined,
     ),
     with: {
       generalInfo: true,
@@ -3434,13 +3436,15 @@ export async function loadPayrollCalculation(period: typeof payrollPeriods.$infe
 export async function createOrRecomputePayrollRun(
   payrollPeriodId: string,
   actorUserId: string,
-  options: Pick<PayrollPreflightOptions, "bypassTemporaryReadinessCategories" | "payrollGroup"> & {requestId?:string} = {}
+  options: Pick<PayrollPreflightOptions, "bypassTemporaryReadinessCategories" | "payrollGroup" | "branchIds"> & {requestId?:string;expectedRunId?:string|null} = {}
 ) {
   const selectedGroup=options.payrollGroup??"Daily";
-  const request=options.requestId?validateComputeRequest({requestId:options.requestId,periodId:payrollPeriodId,group:selectedGroup,bypass:options.bypassTemporaryReadinessCategories===true}):null;
+  const request=options.requestId?validateComputeRequest({requestId:options.requestId,branchIds:options.branchIds,expectedRunId:options.expectedRunId,periodId:payrollPeriodId,group:selectedGroup,bypass:options.bypassTemporaryReadinessCategories===true}):null;
   if(request){const receipt=await findComputeReceipt(actorUserId,request);if(receipt)return db.query.payrollRuns.findFirst({where:eq(payrollRuns.id,receipt.runId),with:{payrollPeriod:true,employees:{with:{lines:true}}}});}
   if(selectedGroup==="Monthly"&&!await payrollGroupsInstalled())throw new PayrollValidationError("Install the payroll-group migration before computing monthly salary.");
-  const attendanceSourceInput = selectedGroup==="Monthly"?null:await assertAttendanceSourceReady(payrollPeriodId);
+  if(options.branchIds!==undefined && (selectedGroup!=="Daily" || !Array.isArray(options.branchIds)))throw new PayrollValidationError("Invalid Daily payroll branches.");
+  const members=options.branchIds?Object.keys((await selectDailyBranches(payrollPeriodId,options.branchIds)).assignments):undefined;
+  const attendanceSourceInput = selectedGroup==="Monthly"?null:await assertAttendanceSourceReady(payrollPeriodId,db,members);
   await ensurePayrollFoundationData();
 
   const storedPeriod = await getPayrollPeriod(payrollPeriodId);
@@ -3476,20 +3480,35 @@ export async function createOrRecomputePayrollRun(
     if(request){const receipt=await findComputeReceipt(actorUserId,request,tx);if(receipt)return tx.query.payrollRuns.findFirst({where:eq(payrollRuns.id,receipt.runId),with:{payrollPeriod:true,employees:{with:{lines:true}}}});}
     // Read and calculate under the same lock as manager input saves and payroll
     // transitions. An earlier calculation must not overwrite a newer input save.
-    const calculator = await loadPayrollCalculation(period, selectedGroup, tx);
-    const { computations, eligibleEmployees, payouts, priorPaid, shortfallLedger, inputSnapshot } = await calculator.calculate();
-    if(selectedGroup==="Daily")await confirmAttendanceSourcePayrollInput(tx, payrollPeriodId, attendanceSourceInput);
+    const scope=options.branchIds ? await selectDailyBranches(payrollPeriodId,options.branchIds,tx) : undefined;
+    if(scope){
+      const check=await tx.execute(sql`select to_regclass('public.daily_payroll_posting_claims') is not null as installed`);
+      if(!check.rows[0]?.installed) throw new PayrollValidationError("Install the Daily branch payroll migration before computing.");
+      if((await dailyProtection(tx,payrollPeriodId)).whole) throw new PayrollValidationError("This period already has a company-wide posting.");
+      const readyIds=new Set(preflight.employeeReadiness.map(e=>e.employeeId));
+      if(readyIds.size!==Object.keys(scope.assignments).length || Object.keys(scope.assignments).some(id=>!readyIds.has(id))) throw new PayrollValidationError("Employee assignments changed. Run readiness again.");
+    }
+    const calculator = await loadPayrollCalculation(period, selectedGroup, tx, {employeeIds:scope?Object.keys(scope.assignments):undefined});
+    const { computations, eligibleEmployees, payouts, priorPaid, shortfallLedger, inputSnapshot:baseSnapshot } = await calculator.calculate();
+    if(scope)await verifyBranchRun(tx,payrollPeriodId,scope,computations.map(row=>row.employeeId));
+    const inputSnapshot=scope?{...baseSnapshot,branchScope:scope}:baseSnapshot;
+    if(selectedGroup==="Daily")await confirmAttendanceSourcePayrollInput(tx, payrollPeriodId, attendanceSourceInput,scope?Object.keys(scope.assignments):undefined);
     const currentShortfalls = await loadShortfallBalances(computations.map(row => row.employeeId), period.startDate, tx);
     if (currentShortfalls.digest !== shortfallLedger.digest) throw new PayrollValidationError("Shortfall balances changed during calculation. Recompute to use the latest balances.");
     const currentPaid=await postedMonthPayments(period,eligibleEmployees.map(e=>e.id),tx);
     if(currentPaid.digest!==priorPaid.digest)throw new PayrollValidationError("Posted payments changed during calculation. Recompute to credit the latest payments.");
-    const [latestRunForPeriod] = await tx
+    const [latest] = await tx
       .select()
       .from(payrollRuns)
-      .where(and(eq(payrollRuns.payrollPeriodId, payrollPeriodId),sql`coalesce(${payrollRuns.inputSnapshot}->>'payrollGroup','Legacy')=${selectedGroup}`))
+      .where(and(eq(payrollRuns.payrollPeriodId, payrollPeriodId),eq(payrollRuns.runType,"Regular"),sql`coalesce(${payrollRuns.inputSnapshot}->>'payrollGroup','Legacy')=${selectedGroup}`))
       .orderBy(desc(payrollRuns.createdAt))
       .limit(1);
 
+    const latestRunForPeriod=scope && latest?.status==="Posted" ? undefined : latest;
+    const active=latestRunForPeriod && latestRunForPeriod.status!=="Void" ? latestRunForPeriod : null;
+    if(scope && (options.expectedRunId??null)!==(active?.id??null))throw new PayrollValidationError("The active payroll run changed. Reload before calculating.");
+    if(!scope && selectedGroup==="Daily" && (savedBranches(latest?.inputSnapshot) || (await dailyProtection(tx,payrollPeriodId)).ids.size))
+      throw new PayrollValidationError("Select remaining branches in Daily payroll before computing.");
     if(latestRunForPeriod?.status==="Posted")throw new PayrollValidationError("This payroll group is already posted. Use an explicit adjustment instead of another regular payout.");
     if(selectedGroup==="Monthly"){
       const currentPayouts=await monthlyPayouts(earningMonth(period),tx);
@@ -3623,7 +3642,7 @@ export async function createOrRecomputePayrollRun(
       payrollRunId: runId,
       actorUserId,
       eventType: "Computed",
-      notes: JSON.stringify({ attendanceSourceInputRunId: await attendancePayrollSnapshot(tx, payrollPeriodId) }),
+      notes: JSON.stringify({ attendanceSourceInputRunId: await runAttendanceVersion(tx, payrollPeriodId,scope?Object.keys(scope.assignments):undefined) }),
       fromStatus: latestRunForPeriod?.status ?? null,
       toStatus: "Draft",
       database: tx,
@@ -3688,12 +3707,14 @@ export async function transitionPayrollRunStatus(
       if (!run.payrollPeriod) {
         throw new Error("Payroll period not found.");
       }
+      const scope=savedBranches(run.inputSnapshot);
+      if(scope && run.runType==="Regular")await verifyBranchRun(tx,run.payrollPeriodId,scope,run.employees.map(e=>e.employeeId));
       run.inputSnapshot = await assertShortfallRecoveryCurrent(run, tx);
       if (nextStatus === "Posted") await assertShortfallReversal(run, tx);
       const group=runPayrollGroup(run.inputSnapshot);
       if(group!=="Monthly"){
-        await assertNoUnresolvedHeldDtrRowsForPayrollTransition(run.payrollPeriod, tx);
-        await assertAttendancePayrollSnapshot(tx, run.payrollPeriodId, run.id);
+        await assertNoUnresolvedHeldDtrRowsForPayrollTransition(run.payrollPeriod, tx,scope?new Set(run.employees.map(e=>e.employeeId)):undefined);
+        await assertAttendancePayrollSnapshot(tx, run.payrollPeriodId, run.id,scope?run.employees.map(e=>e.employeeId):undefined);
       }else{
         const paid=await postedMonthPayments(run.payrollPeriod,run.employees.map(e=>e.employeeId),tx);
         if(paid.digest!==run.inputSnapshot?.postedPaymentDigest)throw new PayrollValidationError("Posted monthly payments changed. Recompute to credit payments before continuing.");
@@ -3858,7 +3879,9 @@ export async function transitionPayrollRunStatus(
       const monthlyEmployees=grouped?(await tx.query.employees.findMany({where:and(isNull(employees.deletedAt),eq(employees.employeeType,DEFAULT_EMPLOYEE_TYPE)),with:{salary:true,generalInfo:true}})).filter(e=>payrollGroup(e.salary)==="Monthly"&&isPayrollEligibleEmploymentStatus(e.generalInfo?.employmentStatus)&&["Monthly","Semi-Monthly"].includes(e.generalInfo?.payrollTerms??"")&&(!e.generalInfo?.separationDate||e.generalInfo.separationDate>=monthRange(lockedRun.payrollPeriod!).startDate)):[];
       const monthlyDue=monthlyEmployees.some(e=>(monthChoices.get(e.id)??"B")===lockedRun.payrollPeriod!.cycle);
       const postedGroups=grouped?(await tx.select({snapshot:payrollRuns.inputSnapshot}).from(payrollRuns).where(and(eq(payrollRuns.payrollPeriodId,lockedRun.payrollPeriodId),eq(payrollRuns.status,"Posted")))).map(r=>runPayrollGroup(r.snapshot)):[];
-      if (lockedRun.runType === "Regular" && (!grouped||postedGroups.includes("Daily")&&(!monthlyDue||postedGroups.includes("Monthly")))) {
+      const daily=await dailyProtection(tx,lockedRun.payrollPeriodId);
+      const dailyComplete=postedGroups.includes("Daily") && (daily.whole || !(await dailyRoster(lockedRun.payrollPeriodId,tx)).remaining.size);
+      if (lockedRun.runType === "Regular" && (!grouped||dailyComplete&&(!monthlyDue||postedGroups.includes("Monthly")))) {
         await tx
           .update(payrollPeriods)
           .set({ status: "Processed", updatedAt: new Date() })

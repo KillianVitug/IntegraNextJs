@@ -1,5 +1,6 @@
 import { db } from "@/db";
-import { department, employeesGeneralInfo, payrollRunEmployees } from "@/db/schema";
+import { savedBranches } from "./dailyBranches";
+import { department, employeesGeneralInfo, payrollRunEmployees, payrollRuns } from "@/db/schema";
 import { eq, inArray } from "drizzle-orm";
 
 export type EmployeeDepartmentMetadata = {
@@ -66,8 +67,20 @@ export async function loadEmployeeDepartmentMetadataByEmployeeId(
 }
 
 export async function loadEmployeeDepartmentMetadataByPayrollRunId(
-  payrollRunId: string
+  payrollRunId: string, employeeId?:string
 ): Promise<Map<string, EmployeeDepartmentMetadata>> {
+  const [run]=await db.select({snapshot:payrollRuns.inputSnapshot}).from(payrollRuns).where(eq(payrollRuns.id,payrollRunId));
+  const scope=savedBranches(run?.snapshot);
+  if(scope){
+    const result=new Map<string,EmployeeDepartmentMetadata>();
+    for(const [id,dept] of Object.entries(scope.assignments)){
+      if(employeeId && employeeId!==id)continue;
+      const branch=scope.branches.find(b=>b.id===dept);
+      result.set(id,{departmentId:dept||null,departmentName:branch?.name??null,departmentCode:branch?.code??null});
+    }
+    return result;
+  }
+  if(employeeId)return loadEmployeeDepartmentMetadataByEmployeeId([employeeId]);
   const employeeRows = await db
     .select({ employeeId: payrollRunEmployees.employeeId })
     .from(payrollRunEmployees)

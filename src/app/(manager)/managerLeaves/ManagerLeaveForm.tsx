@@ -25,7 +25,7 @@ export function ManagerLeaveForm({ employees, leaveTypes, initialState, permalin
   const values = state.values;
   const selectClass = "flex min-h-11 w-full rounded-md border bg-background px-3 py-2 text-base md:text-sm";
   return (
-    <form action={saveAction} aria-busy={pending} className="space-y-3 rounded-md border p-3">
+    <form id="leave-form" action={saveAction} aria-busy={pending} className="scroll-mt-24 space-y-3 rounded-md border p-3">
       <h2 className="text-lg font-semibold">{values.id ? `Edit request #${values.id}` : "New leave request"}</h2>
       <p className="text-sm text-muted-foreground">Select the employee and leave type for this request. Filing keeps it pending for HR review. Only your pending requests can be changed.</p>
       {state.error ? <p role="alert" className="rounded-md border border-destructive/30 bg-destructive/10 p-3 text-sm text-destructive">{state.error}</p> : null}

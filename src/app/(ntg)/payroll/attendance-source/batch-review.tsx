@@ -13,7 +13,7 @@ export const changeLabels:Record<WorkKind,string>={Direction:"Correct direction"
 
 type Props={board:WorkBoard;drafts:WorkDraft[];busy:boolean;onChange:(drafts:WorkDraft[])=>void;editDraft:(employeeId:string,patch:Partial<WorkDraft>)=>void;editChange:(employeeId:string,id:string,patch:Partial<WorkChange>)=>void;onNotice:(text:string)=>void;onAdd?:(employee:string,day:string,kind:WorkKind,record?:WorkRecord)=>void;onScheduleSaved?:()=>Promise<void>;hiddenChangeIds?:readonly string[]};
 
-function ChangeSummary({change,employee,board,inline=false}:{change:WorkChange;employee?:WorkEmployee;board:WorkBoard;inline?:boolean}) {
+export function ChangeSummary({change,employee,board,inline=false}:{change:WorkChange;employee?:WorkEmployee;board:Pick<WorkBoard,"employees">;inline?:boolean}) {
  const record=changeRecord(employee,change),instant=change.at&&localToInstant(change.at);
  const name=(id:string|undefined)=>board.employees.find(p=>p.id===id)?.name??"Employee unavailable";
  if(change.kind==="Manual")return <p className="text-sm">New {change.type??"IN/OUT"} · {instant?originalPunchDateTime(instant):"Actual time required"}</p>;
@@ -49,7 +49,7 @@ function DayContext({day,records,errors}:{day:WorkDay;records:WorkRecord[];error
  </div>;
 }
 
-export function ChangeRow({change:c,draft,employee,board,editChange,remove,inline=false}:{change:WorkChange;draft:WorkDraft;employee?:WorkEmployee;board:WorkBoard;editChange:Props["editChange"];remove:()=>void;inline?:boolean}) {
+export function ChangeRow({change:c,draft,employee,board,editChange,remove,inline=false}:{change:WorkChange;draft:WorkDraft;employee?:WorkEmployee;board:Pick<WorkBoard,"employees">;editChange:Props["editChange"];remove:()=>void;inline?:boolean}) {
  const issues=verificationIssues(employee,draft,c,board.employees),effectiveEmployee=employee?{...employee,contextRecords:draftRecords(employee,draft),days:employee.days.map(d=>({...d,records:draftRecords(employee,draft).filter(r=>d.records.some(x=>x.id===r.id))}))}:employee,record=changeRecord(effectiveEmployee,c);
  const edit=(patch:Partial<WorkChange>)=>editChange(draft.employeeId,c.id,patch);
  const existingManual=c.kind==="Manual"&&employee?draftRecords(employee,draft).filter(r=>r.source==="Manual"&&r.rawLogId!==undefined&&r.status==="VALID"&&!r.excluded&&r.type===c.type&&workDate(r.at)===c.day):[];
@@ -58,7 +58,7 @@ export function ChangeRow({change:c,draft,employee,board,editChange,remove,inlin
    <div className="min-w-0 space-y-2 break-words">{!inline&&<h5 className="text-sm font-semibold">{c.day} · {changeLabels[c.kind]}</h5>}<ChangeSummary change={c} employee={effectiveEmployee} board={board} inline={inline}/>
     {existingManual.map(r=><div key={r.id} className="rounded-lg bg-amber-50 p-2 text-sm"><p>A manual {r.type} already exists at {originalPunchDateTime(r.at)}.</p><button type="button" className={button} onClick={()=>edit({kind:"Time",rawLogId:r.rawLogId,eventId:undefined,type:undefined})}>Correct existing manual {r.type} instead</button></div>)}
     {(c.kind==="Direction"||c.kind==="Manual")&&<label className="block text-xs font-medium">Direction<select aria-label="Direction" className={field} value={c.type??""} onChange={e=>edit({type:e.target.value as "IN"|"OUT"})}><option value="">Select</option><option>IN</option><option>OUT</option></select></label>}
-    {(c.kind==="Time"||c.kind==="Manual")&&<label className="block text-xs font-medium">Actual Philippine date and time<input aria-label="Actual Philippine date and time" type="datetime-local" step="0.001" className={field} value={c.at??""} onChange={e=>edit({at:e.target.value})}/><span className="block text-xs font-normal text-slate-600">Enter the actual time. Missing uploads are a warning; the payroll administrator decides.</span></label>}
+    {(c.kind==="Time"||c.kind==="Manual")&&<label className="block text-xs font-medium">Actual Philippine date and time<input aria-label="Actual Philippine date and time" type="datetime-local" step="0.001" className={field} value={c.at??""} onChange={e=>edit({at:e.target.value})}/><span className="block text-xs font-normal text-slate-600">Enter the actual time. Check for missing uploads before saving.</span></label>}
     {c.kind==="Employee"&&<label className="block text-xs font-medium">Correct employee<select aria-label="Correct employee" className={field} value={c.targetEmployeeId??""} onChange={e=>edit({targetEmployeeId:e.target.value})}><option value="">Select verified identity</option>{board.employees.filter(p=>p.sourceIds.length===1&&p.id!==draft.employeeId).map(p=><option key={p.id} value={p.id}>{p.no} · {p.name}</option>)}</select><span className="text-xs font-normal">The receiving employee is added to the batch. Verify both sequences.</span></label>}
    </div>
    {!!issues.length&&<ul className="list-inside list-disc break-words text-xs text-amber-900">{issues.map(issue=><li key={issue}>{issue}</li>)}</ul>}

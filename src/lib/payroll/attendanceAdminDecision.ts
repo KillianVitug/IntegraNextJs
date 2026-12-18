@@ -5,6 +5,7 @@ import type { SourcePunch } from "./attendanceSourceClient";
 /** A payroll decision is durable evidence, independent of phone delivery. */
 export type AdminAttendanceDecision = {
   kind: "AdminDecision";
+  absenceDay?: string;
   actor: string;
   approvedAt: string;
   reason: string;

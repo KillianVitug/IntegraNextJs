@@ -8,7 +8,7 @@ import { DayCorrection } from "./day-correction";
 import { CalculationLines } from "./calculation-lines";
 import { ProvisionalReviewDayList, ProvisionalReviewFilters } from "./review-filters";
 import { attendanceReviewAction, attendanceReviewNote, employeeReviewReasons, getProvisionalDayReview, matchingProvisionalDays, provisionalCountLabel, provisionalEmployeeStatus, provisionalView, provisionalViewLabels, summarizeProvisionalView, type ProvisionalReviewScope, type ProvisionalView } from "@/lib/payroll/provisionalReview";
-import { PayrollWorkspaceNav } from "../PayrollPageNav";
+import { PayrollPageHeader, PayrollWorkspaceNav } from "../PayrollPageNav";
 
 const button = "inline-flex min-h-11 items-center justify-center rounded-lg border px-3 py-2 text-sm font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600 disabled:opacity-50";
 const field = "mt-1 block min-h-11 w-full min-w-0 rounded-lg border bg-background px-3 py-2 text-sm";
@@ -75,18 +75,28 @@ export function ProvisionalWorkspace({ periods, departments, initial, today }: P
   function holdHref(employeeId: string, day: string) { return `/payroll/attendance-hold?${new URLSearchParams({ periodId, group, year:period?.startDate.slice(0,4)||scope.year, employeeId, day })}`; }
   function pickEmployee(id: string) { navigate({ employeeId: id, day: "" }); setTimeout(() => detailRef.current?.focus(), 0); }
   return <div className="mx-auto w-full min-w-0 max-w-[1440px] space-y-5 pb-12">
-    <PayrollWorkspaceNav activeSection="estimate" context={{...scope, year:period?.startDate.slice(0,4)}} />
-    <header className="flex flex-wrap items-start justify-between gap-3"><div><h1 className="text-2xl font-semibold tracking-tight">Provisional payroll</h1><p className="mt-1 text-sm text-muted-foreground">Recorded earnings and the period’s possible cost, before payroll day.</p></div><Link className={button} href={`/schedules?${new URLSearchParams({ periodId, group, ...(scope.departmentId ? { departmentId: scope.departmentId } : {}), ...(scope.employeeId ? {employeeId:scope.employeeId} : {}), ...(scope.day ? {day:scope.day} : {}), view: "period" })}`}>Schedules</Link></header>
-    <div className="flex flex-wrap gap-2" aria-label="Attendance tools"><Link className={button} href={reviewHref}>Batch changes</Link><Link className={button} href={`${reviewHref}&view=history#attendance-history`}>History</Link><Link className={button} href={`/payroll/attendance-sources?${reviewQuery}`}>Attendance sources</Link></div>
-    <div className="grid min-w-0 gap-3 rounded-xl border bg-muted/20 p-3 sm:grid-cols-2 xl:grid-cols-[2fr_1fr_1fr_auto]">
+    <PayrollWorkspaceNav activeSection="estimate" context={{...scope, year:period?.startDate.slice(0,4)}} variant="workshop" />
+    <PayrollPageHeader
+      title="Payroll estimate"
+      description="Review recorded earnings and a clearly labeled forecast before creating or finalizing a payroll run. This page does not create or post payroll."
+      periodCode={period?.code}
+      groupLabel={group === "Daily" ? "Daily payroll" : "Monthly salary"}
+      runLabel={current?.postedRun ? "Posted payroll exists" : "No posted run"}
+      actions={<Link className={button} href={`/schedules?${new URLSearchParams({ periodId, group, ...(scope.departmentId ? { departmentId: scope.departmentId } : {}), ...(scope.employeeId ? {employeeId:scope.employeeId} : {}), ...(scope.day ? {day:scope.day} : {}), view: "period" })}`}>Open schedules</Link>}
+    />
+    <section aria-labelledby="estimate-context-title" className="space-y-3 rounded-xl border bg-muted/20 p-3 sm:p-4">
+      <div><h2 id="estimate-context-title" className="font-semibold">Estimate context</h2><p className="text-xs text-muted-foreground">Choose what to estimate, then refresh to read the latest attendance, schedules, and configured pay rules.</p></div>
+      <div className="grid min-w-0 gap-3 sm:grid-cols-2 xl:grid-cols-[2fr_1fr_1fr_auto]">
       <label className="min-w-0 text-xs font-medium">Payroll period<select className={field} value={periodId} onChange={event => navigate({ periodId: event.target.value, employeeId: "", day: "", asOfDate: "", runId: "", year: periods.find(item=>item.id===event.target.value)?.startDate.slice(0,4) || "" })}>{periods.map(item => <option key={item.id} value={item.id}>{item.code} · {item.startDate} – {item.endDate}</option>)}</select></label>
       <label className="min-w-0 text-xs font-medium">Branch<select className={field} value={scope.departmentId} onChange={event => navigate({ departmentId: event.target.value, employeeId: "", day: "" })}><option value="">All branches</option>{departments.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}</select></label>
       <label className="min-w-0 text-xs font-medium">Recorded through<input className={field} type="date" value={scope.asOfDate || current?.asOfDate || ""} max={lastCompletedDay} onChange={event => navigate({ asOfDate: event.target.value })} /><span className="mt-1 block text-xs font-normal text-muted-foreground">Philippine workday · Defaults to yesterday</span></label>
       <button className={`${button} self-start sm:self-center`} disabled={loading || !periodId} onClick={() => void reload().then(result => {if(result&&latestScope.current===readScope&&latestView.current===viewKey)setNotice("Estimate refreshed. Payroll is unchanged.");}).catch(() => {})}>{loading ? "Calculating estimate…" : "Refresh estimate"}</button>
-    </div>
-    <div className="flex flex-wrap gap-2" role="tablist" aria-label="Payroll group" onKeyDown={event => { if (!event.ctrlKey && !event.metaKey && !event.altKey && ["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) { event.preventDefault(); const next = event.key === "Home" ? "Daily" : event.key === "End" ? "Monthly" : group === "Daily" ? "Monthly" : "Daily"; navigate({ group: next, employeeId: "", day: "" }); document.getElementById(`provisional-${next}`)?.focus(); } }}>
+      </div>
+    </section>
+    <div className="rounded-xl border p-3"><p className="mb-2 text-sm font-semibold">Payroll group</p><div className="flex flex-wrap gap-2" role="tablist" aria-label="Payroll group" onKeyDown={event => { if (!event.ctrlKey && !event.metaKey && !event.altKey && ["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) { event.preventDefault(); const next = event.key === "Home" ? "Daily" : event.key === "End" ? "Monthly" : group === "Daily" ? "Monthly" : "Daily"; navigate({ group: next, employeeId: "", day: "" }); document.getElementById(`provisional-${next}`)?.focus(); } }}>
       {(["Daily", "Monthly"] as const).map(item => <button role="tab" id={`provisional-${item}`} aria-selected={item === group} aria-controls="provisional-panel" tabIndex={item === group ? 0 : -1} key={item} className={`${button} ${item === group ? "bg-blue-700 text-white" : ""}`} onClick={() => navigate({ group: item, employeeId: "", day: "" })}>{item === "Daily" ? "Daily payroll" : "Monthly salary"}</button>)}
-    </div>
+    </div><p className="mt-2 text-xs text-muted-foreground">Daily payroll follows recorded work and approved earnings. Monthly salary follows the configured payout half and monthly rules.</p></div>
+    <details className="rounded-xl border p-3 text-sm"><summary className="flex min-h-11 cursor-pointer items-center font-semibold">Related attendance tools</summary><p className="mb-3 text-xs text-muted-foreground">Use these specialist tools only when the estimate identifies attendance work that cannot be resolved here.</p><div className="flex flex-wrap gap-2" aria-label="Attendance tools"><Link className={button} href={reviewHref}>Batch changes</Link><Link className={button} href={`${reviewHref}&view=history#attendance-history`}>History</Link><Link className={button} href={`/payroll/attendance-sources?${reviewQuery}`}>Attendance sources</Link></div></details>
     {notice && <p role="status" className="rounded-lg border border-blue-300 p-3 text-sm">{notice}</p>}
     {error && <div ref={errorRef} role="alert" tabIndex={-1} className="space-y-2 rounded-lg border border-red-400 p-3 text-sm focus:ring-2 focus:ring-red-500"><p>{error}</p>{current && <p>Previous estimate shown. It has not been confirmed against the latest inputs.</p>}<button className={button} disabled={loading} onClick={() => void reload().catch(() => {})}>Retry estimate</button></div>}
     {!periodId && <p>No payroll periods are available.</p>}

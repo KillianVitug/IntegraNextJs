@@ -4,6 +4,14 @@ Implementation candidate on `codex/manager-schedule-actions`, based on `0df2dd92
 
 Read [PHILIPPINE_LABOR_COMPLIANCE.md](PHILIPPINE_LABOR_COMPLIANCE.md) before related changes. The parent workspace's `docs/MASTER_PLAN.md` remains the current checkpoint while this checkout is used there; [MANAGER_FIRST_RELEASE.md](MANAGER_FIRST_RELEASE.md) describes the earlier release boundary, not this candidate's final verification.
 
+## Manager schedule filters, 16 December 2026
+
+Local UI change only. Branch is shared. Weekly defaults uses View defaults as of and View defaults. Period schedule uses Payroll period and Open period. Applying a selection uses the loaded value from the other tab, then synchronizes the displayed filters with the returned workspace. Save or discard local edits before switching scope. Viewing defaults initializes Effective from as before. Only explicit save and confirmation actions can affect schedules. Admin retains the combined toolbar.
+
+The UI review found no change to working time, rest-day classification, approval rules, rounding or payroll calculations. The existing coverage and company policy assumptions still apply. Viewing a date creates no entitlement or schedule change. No migration or deployment occurred.
+
+Run `node src/scripts/verifyScheduleTabs.mjs` for the isolated Chromium checks. At 375 and 1280 pixels the checks exercised tab-specific controls, keyboard switching, branch changes, unapplied selections, dirty edit protection and the Admin toolbar. Screenshots are under `test-results/schedule-tabs/`. Browser reads used fictional data. This was not a live session or physical phone journey. The schedule workspace and manager schedule action regression suites passed.
+
 ## Implemented behavior
 
 - `/managerProvisional` offers **Change schedule**, **Arrange cover**, **Swap schedules** and **View history** within an eligible employee/date detail. Today/future planning is separate from completed-workday attention counts. Count cards filter the list; specific findings are visible before opening a day.

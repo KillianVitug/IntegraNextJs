@@ -1,5 +1,5 @@
 import "server-only";
-import { and, desc, eq, isNull } from "drizzle-orm";
+import { and, desc, eq, isNull, inArray } from "drizzle-orm";
 import { db, type DbClient } from "@/db";
 import { workPlans, workBatches, workHistory, adjustmentCases } from "@/db/attendanceWorkbenchSchema";
 import { authAccounts, authAccountPermissionGroups, authPermissionGroups, employees, employeesGeneralInfo } from "@/db/schema";
@@ -12,11 +12,18 @@ export async function loadWorkPlanViews(periodId:string,database:DbClient=db) {
   database.select().from(workBatches).where(eq(workBatches.periodId,periodId)),
   database.select({planId:workHistory.planId,at:workHistory.createdAt}).from(workHistory).innerJoin(workPlans,eq(workPlans.id,workHistory.planId)).where(and(eq(workPlans.periodId,periodId),eq(workHistory.action,"Approved"))).orderBy(desc(workHistory.createdAt)),
  ]);
+ const managerIds=batches.filter(b=>b.actor.startsWith("manager:")).map(b=>b.actor.slice(8));
+ const managers=managerIds.length?await database.select({id:authAccounts.id,first:employees.firstName,last:employees.lastName})
+   .from(authAccounts).innerJoin(employees,eq(employees.id,authAccounts.employeeId)).where(inArray(authAccounts.id,managerIds)):[];
  return classifyWorkPlans(plans.map(p=>{
   const cutover=(p.sourceResult as {readOnlyCutover?:{localApproved?:boolean;historicalApplied?:boolean}}|null)?.readOnlyCutover;
   // A retained historical request is audit evidence, not a local approval.
   const approved=cutover?cutover.localApproved===true||cutover.historicalApplied===true:!!p.sourceRequest||["Approved","Applying","Sync pending","Resolved","Source conflict"].includes(p.state);
-  return {id:p.id,batchId:p.batchId,revision:batches.find(b=>b.id===p.batchId)?.revision??0,state:p.state,draft:p.draft as WorkDraft,result:p.result,approved,historicalDeliveryPending:!!p.sourceRequest&&!cutover?.historicalApplied&&!cutover?.localApproved&&!["Resolved","Superseded"].includes(p.state),approvedAt:approvals.find(a=>a.planId===p.id)?.at.toISOString(),updatedAt:p.updatedAt.toISOString()};
+  const batch=batches.find(b=>b.id===p.batchId);
+  const managerId=batch?.actor.startsWith("manager:")?batch.actor.slice(8):undefined;
+  const manager=managers.find(m=>m.id===managerId);
+  const submitter=manager?[manager.first,manager.last].filter(Boolean).join(" ")||managerId:managerId;
+  return {manager:submitter,id:p.id,batchId:p.batchId,revision:batch?.revision??0,state:p.state,draft:p.draft as WorkDraft,result:p.result,approved,historicalDeliveryPending:!!p.sourceRequest&&!cutover?.historicalApplied&&!cutover?.localApproved&&!["Resolved","Superseded"].includes(p.state),approvedAt:approvals.find(a=>a.planId===p.id)?.at.toISOString(),updatedAt:p.updatedAt.toISOString()};
  }));
 }
 

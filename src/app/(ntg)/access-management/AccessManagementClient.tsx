@@ -1,8 +1,9 @@
 "use client";
 
-import { useActionState, useEffect, useState } from "react";
+import { useActionState, useEffect, useId, useState } from "react";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
+import { Switch } from "@/components/ui/switch";
 import { ChevronDown, History, KeyRound, RefreshCw, ShieldPlus, UserCog } from "lucide-react";
 import {
   createAdminAccountAction,
@@ -39,11 +40,13 @@ type AccountRow = {
   createdAt: string;
   groupKeys: AuthGroupKey[];
   groupNames: string[];
+  canManageDtrCorrections: boolean;
   managerDepartmentIds: number[];
   managerDepartmentNames: string[];
 };
 
 type Props = {
+  dtrAccessAvailable: boolean;
   accounts: AccountRow[];
   departments: DepartmentOption[];
 };
@@ -215,11 +218,40 @@ function DepartmentMultiSelect({
   );
 }
 
+export function ManagerDtrAccess({ enabled = false, available }: { enabled?: boolean; available: boolean }) {
+  const [checked, setChecked] = useState(enabled);
+  const id = useId();
+
+  return (
+    <fieldset className="mt-2 rounded-md border p-2 text-sm">
+      <legend id={id} className="px-1 font-medium">Fix Biometrics and Mark as Absent</legend>
+      <input type="hidden" name="canManageDtrCorrections" value={checked ? "on" : "off"} />
+      <div className="flex min-h-11 items-center gap-2">
+        <Switch
+          aria-labelledby={id}
+          aria-describedby={id + "-help"}
+          disabled={!available}
+          checked={checked}
+          onCheckedChange={setChecked}
+        />
+        <span aria-hidden="true">{checked ? "On" : "Off"}</span>
+      </div>
+      <p id={id + "-help"} className="max-w-xs text-xs text-muted-foreground">
+        {available
+          ? "Managers can apply corrections and absences immediately for other employees in assigned departments."
+          : "Unavailable until database migration 0131 is applied."}
+      </p>
+    </fieldset>
+  );
+}
+
 function GroupForm({
+  dtrAccessAvailable,
   account,
   departments,
 }: {
   account: AccountRow;
+  dtrAccessAvailable: boolean;
   departments: DepartmentOption[];
 }) {
   const defaultGroup = account.groupKeys[0] ?? AUTH_GROUP_KEYS.EMPLOYEE;
@@ -246,23 +278,28 @@ function GroupForm({
         </Button>
       </div>
       {selectedGroup === AUTH_GROUP_KEYS.MANAGER ? (
+        <div>
         <DepartmentMultiSelect
           departments={departments}
           defaultDepartmentIds={account.managerDepartmentIds}
           triggerId={`account-${account.accountId}-departments`}
           required
         />
+        <ManagerDtrAccess available={dtrAccessAvailable} key={String(account.canManageDtrCorrections)} enabled={account.canManageDtrCorrections}/>
+        </div>
       ) : null}
     </form>
   );
 }
 
 function CreateAccessAccountForm({
+  dtrAccessAvailable,
   departments,
   adminAccountState,
   adminAccountAction,
 }: {
   departments: DepartmentOption[];
+  dtrAccessAvailable: boolean;
   adminAccountState: typeof initialAuthActionState;
   adminAccountAction: (payload: FormData) => void;
 }) {
@@ -271,7 +308,11 @@ function CreateAccessAccountForm({
   );
 
   return (
-    <form action={adminAccountAction} className="grid gap-4 lg:grid-cols-2">
+    <form
+      action={adminAccountAction}
+      onReset={() => setSelectedGroup(AUTH_GROUP_KEYS.HR_ADMIN)}
+      className="grid gap-4 lg:grid-cols-2"
+    >
       <div className="space-y-2">
         <Label htmlFor="admin-account-email">Email</Label>
         <Input
@@ -316,6 +357,7 @@ function CreateAccessAccountForm({
             triggerId="admin-account-departments"
             required
           />
+          <ManagerDtrAccess available={dtrAccessAvailable} />
           {adminAccountState.fieldErrors?.departmentIds?.[0] ? (
             <p className="text-sm text-destructive">
               {adminAccountState.fieldErrors.departmentIds[0]}
@@ -412,7 +454,7 @@ function ResetPasswordForm({ account }: { account: AccountRow }) {
   );
 }
 
-export function AccessManagementClient({ accounts, departments }: Props) {
+export function AccessManagementClient({ accounts, departments, dtrAccessAvailable }: Props) {
   const router = useRouter();
   const [adminAccountState, adminAccountAction] = useActionState(
     createAdminAccountAction,
@@ -436,6 +478,7 @@ export function AccessManagementClient({ accounts, departments }: Props) {
         </CardHeader>
         <CardContent>
           <CreateAccessAccountForm
+            dtrAccessAvailable={dtrAccessAvailable}
             departments={departments}
             adminAccountState={adminAccountState}
             adminAccountAction={adminAccountAction}
@@ -505,7 +548,7 @@ export function AccessManagementClient({ accounts, departments }: Props) {
                           ? ` | ${account.managerDepartmentNames.join(", ")}`
                           : ""}
                       </div>
-                      <GroupForm account={account} departments={departments} />
+                      <GroupForm dtrAccessAvailable={dtrAccessAvailable} account={account} departments={departments} />
                     </td>
                     <td className="py-4 pr-4">
                       {account.mustSetPassword

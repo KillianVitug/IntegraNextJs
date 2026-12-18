@@ -105,7 +105,16 @@ async function main() {
       await assert.rejects(() => move(next), /unresolved exceptions/);
       assert.equal((await database.select().from(schema.payrollRuns))[0].status, status);
     }
+    // Incoming changes cannot silently invalidate an approved run. Simulate
+    // explicit reopening before letting the next reconciliation replace input.
+    await sync();
+    assert.equal((await database.select().from(schema.payrollRuns))[0].status, "Approved");
+    await assert.rejects(() => move("Posted"), /unresolved exceptions/);
+    await database.update(schema.payrollRuns).set({status: "Draft"}).where(eq(schema.payrollRuns.id, payrollId));
     await sync(); await refresh(); await snapshot();
+    assert.equal((await database.select().from(schema.payrollRuns))[0].status, "Stale");
+    await database.update(schema.payrollRuns).set({status: "Draft"}).where(eq(schema.payrollRuns.id, payrollId));
+    await move("Reviewed"); await move("Approved");
     // Failed and in-progress retries must not fall back to an older successful pull.
     const retry = randomUUID();
     await database.insert(runs).values({ id: retry, payrollPeriodId: periodId, state: "Fetching", actorUserId: actor, fromDate: "2026-08-31", throughDate: "2026-09-16" });

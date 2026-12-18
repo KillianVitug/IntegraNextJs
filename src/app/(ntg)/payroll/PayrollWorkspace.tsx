@@ -1,4 +1,6 @@
 "use client";
+import { DailyBranchPicker, useDailyBranches } from "./DailyBranchPicker";
+import { DisabledPhoneSync, PhoneDtrSync, type PhoneStatus } from "./PhoneDtrSync";
 import { shortfallPolicyText } from "@/lib/payroll/shortfallModel";
 import { CalculationStatus } from "./CalculationStatus";
 import { generateUUID } from "@/lib/uuid";
@@ -155,6 +157,7 @@ import {
 import {
   type PayrollSection,
 } from "./sections";
+import { PayrollPageHeader } from "./PayrollPageNav";
 
 type Props = {
   embedded?: boolean;
@@ -348,6 +351,8 @@ type PayrollReadinessState = {
 };
 
 type AttendanceDtrState = {
+  phone?: PhoneStatus | null;
+  phoneEnabled?: boolean;
   status: LoadStatus;
   periodId: string | null;
   data: AttendanceDtrSummaryView | null;
@@ -3014,7 +3019,7 @@ export function PayrollWorkspace({
   const [shortfallAcknowledgment, setShortfallAcknowledgment] = useState<string | null>(null);
   const [attendanceReadiness, setAttendanceReadiness] = useState<AttendanceReadiness | null>(null);
   const [payrollActionNotice,setPayrollActionNotice]=useState<string|null>(null);
-  const [calculationRequest,setCalculationRequest]=useState<{periodId:string;group:"Daily"|"Monthly";requestId:string;bypass:boolean;startedAt:number}|null>(null);
+  const [calculationRequest,setCalculationRequest]=useState<{periodId:string;group:"Daily"|"Monthly";requestId:string;bypass:boolean;startedAt:number;branchIds?:number[];expectedRunId?:string|null}|null>(null);
   const calculationStorage=`integra-payroll-calculation:${workspaceSnapshot.selectedPeriodId}:${payrollGroup}`;
   useEffect(()=>{try{setCalculationRequest(JSON.parse(sessionStorage.getItem(calculationStorage)??"null"));}catch{setCalculationRequest(null);}},[calculationStorage]);
   function retainCalculation(request:typeof calculationRequest){setCalculationRequest(request);try{if(request)sessionStorage.setItem(calculationStorage,JSON.stringify(request));else sessionStorage.removeItem(calculationStorage);}catch{/* Keep in-memory receipt if browser storage is unavailable. */}}
@@ -3214,7 +3219,10 @@ export function PayrollWorkspace({
 
   const periods = workspaceSnapshot.periods;
   const selectedPeriodId = workspaceSnapshot.selectedPeriodId;
-  const selectedRun = workspaceSnapshot.selectedRun;
+  const branchMode=activeSection==="run" && payrollGroup==="Daily" && !embedded;
+  const branches=useDailyBranches(branchMode?selectedPeriodId:null,workspaceSnapshot.selectedRun);
+  const branchKey=branchMode ? branches.ids.join(",") : undefined;
+  const selectedRun = branchMode && branches.newRun ? null : workspaceSnapshot.selectedRun;
   const attendanceBatches = workspaceSnapshot.attendanceBatches;
 
   const selectedPeriod = useMemo(
@@ -4226,7 +4234,7 @@ export function PayrollWorkspace({
 
   useEffect(() => {
     if (activeTab !== "run") return;
-    if (!selectedPeriodKey) {
+    if (!selectedPeriodKey || branchKey==="" || (branchMode && branches.locked && selectedRun?.status==="Posted")) {
       setPayrollReadinessState({
         status: "idle",
         periodId: null,
@@ -4239,7 +4247,7 @@ export function PayrollWorkspace({
     const cacheKey = getReadinessCacheKey(
       selectedPeriodKey,
       bypassTemporaryReadinessCategories
-    );
+    ) + ":" + (branchKey??"all");
     const cachedState = payrollReadinessCacheRef.current[cacheKey];
     if (cachedState) {
       setPayrollReadinessState(cachedState);
@@ -4257,7 +4265,7 @@ export function PayrollWorkspace({
     void (async () => {
       try {
         const readiness = await payrollRead<Awaited<ReturnType<typeof preflightPayrollAction>>>("preflight", {
-          periodId:selectedPeriodKey, group:payrollGroup, bypass:String(bypassTemporaryReadinessCategories),
+          periodId:selectedPeriodKey, group:payrollGroup, bypass:String(bypassTemporaryReadinessCategories), ...(branchKey?{branches:branchKey}:{}),
         });
         if (cancelled) return;
 
@@ -4289,7 +4297,7 @@ export function PayrollWorkspace({
     attendanceBatchKey,
     attendanceDtrReloadKey,
     bypassTemporaryReadinessCategories,
-    payrollGroup,
+    payrollGroup, branchMode, branchKey, branches.locked, selectedRun?.status,
   ]);
 
   useEffect(() => {
@@ -4327,7 +4335,7 @@ export function PayrollWorkspace({
 
     void (async () => {
       try {
-        const { summary, heldRows } =
+        const { summary, heldRows, phone, phoneEnabled } =
           await getAttendancePeriodBundleAction(selectedPeriodKey);
 
         if (cancelled) return;
@@ -4336,6 +4344,8 @@ export function PayrollWorkspace({
           status: "ready",
           periodId: selectedPeriodKey,
           data: summary,
+          phone,
+          phoneEnabled,
           error: null,
         };
         const nextHoldState: typeof attendanceDtrHeldRowsState = {
@@ -4369,6 +4379,7 @@ export function PayrollWorkspace({
   useEffect(() => {
     if (activeTab !== "attendance") return;
 
+    if (attendanceDtrState.periodId !== selectedPeriodKey || attendanceDtrState.status !== "ready") return;
     const selectedDtrEmployeeKey = selectedDtrEmployee?.employeeId ?? null;
 
     if (!selectedPeriodKey || !selectedDtrEmployeeKey) {
@@ -4424,6 +4435,8 @@ export function PayrollWorkspace({
         attendanceDtrRowsCacheRef.current[cacheKey] = nextState;
         setAttendanceDtrRowsState(nextState);
 
+        // Loading a phone preview must never save or clear a hold.
+        if (attendanceDtrState.phone) return;
         const autoHoldDrafts: DtrStatusDrafts = {};
         const autoHoldClearDates: string[] = [];
         for (const row of data.rows) {
@@ -4531,6 +4544,9 @@ export function PayrollWorkspace({
     activeTab,
     attendanceBatchKey,
     attendanceDtrReloadKey,
+    attendanceDtrState.periodId,
+    attendanceDtrState.phone,
+    attendanceDtrState.status,
     refreshWorkspaceSnapshot,
     selectedDtrEmployee?.employeeId,
     selectedPeriodKey,
@@ -6483,9 +6499,9 @@ export function PayrollWorkspace({
     if(activeTab!=="run"||actionState)return;
     const controller=new AbortController();
     setAttendanceReadiness(null);setAttendanceCheckError(null);
-    if(attendanceEnabled&&selectedPeriod?.id)payrollRead<AttendanceReadiness>("readiness",{periodId:selectedPeriod.id},controller.signal).then(setAttendanceReadiness).catch(error=>{if(!controller.signal.aborted)setAttendanceCheckError(error instanceof Error?error.message:"Attendance readiness could not be loaded. Open Attendance review & sync.");});
+    if(attendanceEnabled&&selectedPeriod?.id)payrollRead<AttendanceReadiness>("readiness",{periodId:selectedPeriod.id,...(branchKey&&!branches.locked?{branches:branchKey}:{})},controller.signal).then(setAttendanceReadiness).catch(error=>{if(!controller.signal.aborted)setAttendanceCheckError(error instanceof Error?error.message:"Attendance readiness could not be loaded. Open Attendance review & sync.");});
     return()=>controller.abort();
-  },[attendanceEnabled,selectedPeriod?.id,actionState,activeTab]);
+  },[attendanceEnabled,selectedPeriod?.id,actionState,activeTab,branchKey,branches.locked]);
 
   async function runAction(
     label: string,
@@ -6503,6 +6519,7 @@ export function PayrollWorkspace({
       setPayrollActionNotice(message);toast.success(message);
       invalidatePayrollResourceCache(["reports:","payslip:"]);
       await refreshWorkspaceSnapshot();
+      if(activeSection==="run")window.dispatchEvent(new Event("payroll-history-change"));
       // Other tabs load their current data when opened; don't reload the manual editor after compute.
       if(label!=="compute-run")await refreshManualPayrollAfterExternalChange();
     } catch(error) {
@@ -6515,18 +6532,26 @@ export function PayrollWorkspace({
 
   async function checkCalculation(request=calculationRequest) {
     if(!request)return false;
-    const receipt=await payrollRead<{runId:string;computedAt:string;requestId:string}|null>("compute-receipt",{periodId:request.periodId,group:request.group,requestId:request.requestId,bypass:String(request.bypass)});
+    const receipt=await payrollRead<{runId:string;computedAt:string;requestId:string}|null>("compute-receipt",{periodId:request.periodId,group:request.group,requestId:request.requestId,bypass:String(request.bypass),...(request.branchIds?{branches:request.branchIds.join(",")}:{}),...(request.expectedRunId?{expectedRunId:request.expectedRunId}:{})});
     if(receipt){retainCalculation(null);setPayrollActionNotice(`Calculation saved at ${new Date(receipt.computedAt).toLocaleString("en-PH",{timeZone:"Asia/Manila"})} Philippine time. Review the current run before approving.`);return true;}
     return false;
   }
   async function handleComputePayrollRun() {
-    if(!selectedPeriod||actionState)return;
-    const request=calculationRequest??{periodId:selectedPeriod.id,group:payrollGroup,requestId:generateUUID(),bypass:bypassTemporaryReadinessCategories,startedAt:Date.now()};
+    if(!selectedPeriod||actionState||branchMode && (!branches.valid||branches.locked))return;
+    if(branchMode && branches.changed && !window.confirm("Replace the saved payroll draft with the selected branches?"))return;
+    const request=calculationRequest??{periodId:selectedPeriod.id,group:payrollGroup,
+      ...(branchMode?{branchIds:branches.ids,expectedRunId:selectedRun?.id??null}:{}),requestId:generateUUID(),bypass:bypassTemporaryReadinessCategories,startedAt:Date.now()};
     if(request.periodId!==selectedPeriod.id||request.group!==payrollGroup)return;
+    if(branchMode && (request.branchIds?.join(",")!==branchKey || (request.expectedRunId??null)!==(selectedRun?.id??null))){
+      if(await checkCalculation(request)){await refreshWorkspaceSnapshot();return;}
+      retainCalculation(null);
+      toast.message("The previous request had different inputs. Check the selected branches and compute again.");
+      return;
+    }
     retainCalculation(request);
     await runAction("compute-run",async()=>{
       // The server performs authoritative readiness once. A retry first checks the saved receipt.
-      if(!await checkCalculation(request))await computePayrollRun(selectedPeriod.id,{payrollGroup:request.group,bypassTemporaryReadinessCategories:request.bypass,requestId:request.requestId});
+      if(!await checkCalculation(request))await computePayrollRun(selectedPeriod.id,{payrollGroup:request.group,branchIds:request.branchIds,expectedRunId:request.expectedRunId,bypassTemporaryReadinessCategories:request.bypass,requestId:request.requestId});
       retainCalculation(null);
       invalidatePayrollResourceCache([`readiness:${selectedPeriod.id}`,"control:"]);
     },selectedRun?"Payroll run refreshed. Review the saved amounts.":"Payroll run computed. Review the saved amounts.",()=>checkCalculation(request));
@@ -7838,32 +7863,45 @@ export function PayrollWorkspace({
   const shortfalls = selectedRun?.runType === "Reversal" ? [] : selectedRun?.employees.filter(employee => Number(employee.netPay) < 0) ?? [];
   const shortfallKey = `${selectedRun?.id}:${selectedRun?.computedAt}`;
   const shortfallsAcknowledged = shortfallAcknowledgment === shortfallKey;
-  const canReview = selectedRun?.status === "Draft";
+  const canReview = selectedRun?.status === "Draft" && (!branchMode || (!branches.changed && branches.valid));
   const canApprove = selectedRun?.status === "Reviewed";
   const canPost = selectedRun?.status === "Approved";
   const canVoid =
     selectedRun != null &&
     selectedRun.status !== "Posted" &&
     selectedRun.status !== "Void";
+  const pageTitle = activeSection === "run" ? "Review & finalize payroll" : activeSection === "settings" ? "Payroll setup" : activeSection === "attendance" ? "Attendance details & totals" : activeSection === "attendanceHold" ? "Held-time decisions" : activeSection === "manual" ? "Replace employee payroll" : "Add earnings or deductions";
+  const pageDescription = activeSection === "run"
+    ? "Check readiness, review employee amounts, and complete the selected payroll run in order."
+    : activeSection === "settings"
+      ? "Create and review payroll periods. Setup changes do not compute, approve, or post payroll."
+      : activeSection === "attendance"
+        ? "Review attendance totals and day-level details before saving any explicit payroll adjustment."
+        : activeSection === "attendanceHold"
+          ? "Resolve held-time decisions separately from ordinary attendance and payroll finalization."
+          : activeSection === "manual"
+            ? "Replace one employee’s payroll for the selected period, then recompute before final review."
+            : "Add authorized earnings or deductions for one employee and period without changing account-code definitions.";
 
   return (
-    <div className="min-w-0 space-y-6 [&_.grid>*]:min-w-0">
-      {!embedded && <div className="flex flex-wrap items-start justify-between gap-4"><div className="space-y-2"><h1 className="text-2xl font-bold">{activeSection === "run" ? "Review & finalize payroll" : activeSection === "settings" ? "Payroll setup" : activeSection === "attendance" ? "Attendance details" : activeSection === "attendanceHold" ? "Held-time decisions" : activeSection === "manual" ? "Replace employee payroll" : "Add earnings or deductions"}</h1>
-          <p className="max-w-3xl text-sm text-muted-foreground">
-            {activeSection === "run" ? "Review the selected payroll group, then approve and post when ready." : activeSection === "settings" ? "Manage payroll years and periods. Setup does not compute or post payroll." : "Changes are saved for the selected employee and period. Review updated estimates before finalizing payroll."}
-          </p>
-        </div>
+    <div className="min-w-0 space-y-6 pb-12 [&_.grid>*]:min-w-0 [&_button]:min-h-11">
+      {!embedded && <PayrollPageHeader
+        title={pageTitle}
+        description={pageDescription}
+        periodCode={selectedPeriod?.code}
+        groupLabel={payrollGroup === "Daily" ? "Daily payroll" : "Monthly salary"}
+        runLabel={selectedRun ? `#${selectedRun.runNumber} (${selectedRun.status})` : "No run"}
+      />}
 
-        {activeSection === "settings" && <Card className="w-full max-w-md">
+        {!embedded && activeSection === "settings" && <Card className="w-full">
           <CardHeader className="pb-3">
-            <CardTitle>Year Setup</CardTitle>
+            <CardTitle>Choose or create a payroll year</CardTitle>
             <CardDescription>
-              Period seeding also initializes the payroll foundation data for this
-              module.
+              Open an existing year or create its standard semi-monthly periods. This does not calculate employee payroll.
             </CardDescription>
           </CardHeader>
-          <CardContent className="flex flex-wrap items-end gap-2">
-            <div className="min-w-28 flex-1">
+          <CardContent className="flex flex-col gap-3 sm:flex-row sm:items-end">
+            <div className="min-w-28 sm:max-w-48 sm:flex-1">
               <label className="mb-2 block text-sm font-medium">Payroll Year</label>
               <Input
                 value={yearInput}
@@ -7889,16 +7927,17 @@ export function PayrollWorkspace({
             </Button>
           </CardContent>
         </Card>}
-      </div>}
-      {!embedded && activeSection !== "settings" && <div className="flex flex-wrap items-end gap-3 rounded-md border p-3"><label className="text-sm">Year<Input className="mt-1 w-28" type="number" value={yearInput} onChange={event => setYearInput(event.target.value)} /></label><Button variant="outline" onClick={handleOpenYear} disabled={isNavigating}>Open year</Button><label className="min-w-0 flex-1 text-sm">Payroll period<select className="mt-1 block min-h-11 w-full rounded-md border bg-background p-2" value={selectedPeriodKey ?? ""} onChange={event => replaceQueryParams({ periodId: event.target.value, runId: null })}><option value="">Select period</option>{periods.map(period => <option key={period.id} value={period.id}>{period.code} · {period.startDate} – {period.endDate}</option>)}</select></label></div>}
+      {!embedded && activeSection !== "settings" && <section aria-labelledby="payroll-context-title" className="space-y-3 rounded-xl border bg-muted/20 p-3 sm:p-4"><div><h2 id="payroll-context-title" className="font-semibold">Payroll context</h2><p className="text-xs text-muted-foreground">These selections control every amount and employee shown below.</p></div><div className={branchMode?"flex flex-col gap-3 lg:flex-row lg:items-start":"flex flex-col gap-3 sm:flex-row sm:items-end"}><label className="text-sm sm:w-32">Year<Input className="mt-1" type="number" value={yearInput} onChange={event => setYearInput(event.target.value)} /></label><Button className={branchMode?"lg:mt-6 lg:min-h-11":undefined} variant="outline" onClick={handleOpenYear} disabled={isNavigating}>Open year</Button><label className="min-w-0 flex-1 text-sm">Payroll period<select className="mt-1 block min-h-11 w-full rounded-md border bg-background p-2" value={selectedPeriodKey ?? ""} onChange={event => replaceQueryParams({ periodId: event.target.value, runId: null })}><option value="">Select period</option>{periods.map(period => <option key={period.id} value={period.id}>{period.code} · {period.startDate} – {period.endDate}</option>)}</select></label>
+      {branchMode && <DailyBranchPicker key={selectedPeriodKey} model={branches} busy={isNavigating||actionState!==null}/>}
+      </div>{branchMode && selectedRun && <p className="text-sm">Saved run #{selectedRun.runNumber} / {selectedRun.branchLabel || "All branches"} / {selectedRun.status}. Amounts below belong to this saved run.</p>}</section>}
       {activeSection === "run" && <Card><CardHeader className="pb-3"><CardTitle>Run progress</CardTitle>
           <CardDescription>
             Completed steps reflect this run. Current attendance findings are reviewed separately.
           </CardDescription>
         </CardHeader>
-        <CardContent className="grid gap-3 md:grid-cols-4 xl:grid-cols-8">
-          {workflowSteps.map((step, index) => (
-            <div
+        <CardContent>
+          <ol className="grid gap-3 md:grid-cols-4 xl:grid-cols-8" aria-label="Payroll run steps">{workflowSteps.map((step, index) => (
+            <li
               key={step.label}
               className={cn(
                 "rounded-lg border p-3 text-sm",
@@ -7910,8 +7949,8 @@ export function PayrollWorkspace({
               </div>
               <div className="mt-1 font-semibold">{step.label}</div>
               <div className="mt-1 text-xs capitalize">{step.status}</div>
-            </div>
-          ))}
+            </li>
+          ))}</ol>
         </CardContent>
       </Card>}
 
@@ -8193,11 +8232,14 @@ export function PayrollWorkspace({
                   {["Draft", "Reviewed"].includes(selectedRun?.status ?? "") && <label className="flex min-h-11 items-start gap-2 py-2"><input type="checkbox" className="mt-1 h-5 w-5 shrink-0" checked={shortfallsAcknowledged} onChange={event => setShortfallAcknowledgment(event.target.checked ? shortfallKey : null)} />I authorize zero transfers and automatic future deduction of these shortfalls after posting.</label>}
                 </div>}
 
-                <div className="flex flex-wrap gap-2">
+                <section aria-labelledby="next-payroll-action-title" className="space-y-3 rounded-lg border bg-background p-4">
+                  <div><h3 id="next-payroll-action-title" className="font-semibold">Next payroll action</h3><p className="text-xs text-muted-foreground">Only actions valid for the current run are enabled. Complete them in order.</p></div>
+                  <div className="flex flex-wrap gap-2">
                   <Button
                     type="button"
+                    variant={canReview || canApprove || canPost ? "outline" : "default"}
                     onClick={() => void handleComputePayrollRun()}
-                    disabled={actionState !== null || isNavigating || payrollGroup!=="Monthly" && attendanceEnabled && (!attendanceReadiness || attendanceReadiness.periodId !== selectedPeriod.id || !attendanceReadiness.ready)}
+                    disabled={branchMode && (!branches.valid || branches.locked) || actionState !== null || isNavigating || payrollGroup!=="Monthly" && attendanceEnabled && (!attendanceReadiness || attendanceReadiness.periodId !== selectedPeriod.id || !attendanceReadiness.ready)}
                   >
                     {actionState === "compute-run"
                       ? "Computing…"
@@ -8210,7 +8252,7 @@ export function PayrollWorkspace({
                   {selectedRun && <Button asChild variant="outline"><Link href={`/payroll/outputs?year=${yearInput}&periodId=${selectedPeriod.id}&group=${payrollGroup}&runId=${selectedRun.id}`}>Payment review &amp; downloads</Link></Button>}
                   <Button
                     type="button"
-                    variant="outline"
+                    variant={canReview ? "default" : "outline"}
                     onClick={() =>
                       selectedRun &&
                       runAction(
@@ -8225,7 +8267,7 @@ export function PayrollWorkspace({
                   </Button>
                   <Button
                     type="button"
-                    variant="outline"
+                    variant={canApprove ? "default" : "outline"}
                     onClick={() =>
                       selectedRun &&
                       runAction(
@@ -8240,7 +8282,7 @@ export function PayrollWorkspace({
                   </Button>
                   <Button
                     type="button"
-                    variant="outline"
+                    variant={canPost ? "default" : "outline"}
                     onClick={() =>
                       selectedRun &&
                       runAction(
@@ -8253,6 +8295,12 @@ export function PayrollWorkspace({
                   >
                     {actionState === "post-run" ? "Posting..." : "Post"}
                   </Button>
+                  </div>
+                </section>
+                <details className="rounded-lg border border-destructive/40 p-3">
+                  <summary className="flex min-h-11 cursor-pointer items-center font-semibold text-destructive">Danger zone</summary>
+                  <p className="mb-3 text-sm text-muted-foreground">Void or reverse only after confirming the selected period, payroll group, run number, and downstream records.</p>
+                  <div className="flex flex-wrap gap-2">
                   <Button
                     type="button"
                     variant="destructive"
@@ -8300,7 +8348,8 @@ export function PayrollWorkspace({
                   >
                     {actionState === "reverse-run" ? "Reversing..." : "Reverse Posted"}
                   </Button>
-                </div>
+                  </div>
+                </details>
 
                 <div className="rounded-lg border bg-muted/20 p-3 text-sm text-muted-foreground">
                   Review moves the run into checking status, approve signals that
@@ -8361,7 +8410,7 @@ export function PayrollWorkspace({
           <div className="grid min-w-0 grid-cols-1 gap-6 xl:grid-cols-[minmax(0,1.25fr)_minmax(0,1fr)]">
             <Card>
               <CardHeader className="pb-3">
-                <CardTitle>Employee Payroll Snapshot</CardTitle>
+                <CardTitle>Employee payroll snapshot</CardTitle>
                 <CardDescription>
                   Select an employee to review their earnings, deductions and payment basis.
                 </CardDescription>
@@ -8464,7 +8513,7 @@ export function PayrollWorkspace({
 
             <Card>
               <CardHeader className="pb-3">
-                <CardTitle>Agency And Tax Summary</CardTitle>
+                <CardTitle>Agency and tax summary</CardTitle>
                 <CardDescription>
                   These totals are derived from stored payroll line items.
                 </CardDescription>
@@ -8472,13 +8521,13 @@ export function PayrollWorkspace({
               <CardContent className="space-y-3 text-sm">
                 <div className="grid grid-cols-2 gap-3">
                   <div className="rounded-lg border p-3">
-                    <div className="text-muted-foreground">SSS Employee</div>
+                    <div className="text-muted-foreground">SSS employee share</div>
                     <div className="mt-1 font-semibold">
                       {formatMoney(agencySummary.sssEmployee)}
                     </div>
                   </div>
                   <div className="rounded-lg border p-3">
-                    <div className="text-muted-foreground">SSS Employer</div>
+                    <div className="text-muted-foreground">SSS employer share</div>
                     <div className="mt-1 font-semibold">
                       {formatMoney(agencySummary.sssEmployer)}
                     </div>
@@ -8490,31 +8539,31 @@ export function PayrollWorkspace({
                     </div>
                   </div>
                   <div className="rounded-lg border p-3">
-                    <div className="text-muted-foreground">PhilHealth Employee</div>
+                    <div className="text-muted-foreground">PhilHealth employee share</div>
                     <div className="mt-1 font-semibold">
                       {formatMoney(agencySummary.philhealthEmployee)}
                     </div>
                   </div>
                   <div className="rounded-lg border p-3">
-                    <div className="text-muted-foreground">PhilHealth Employer</div>
+                    <div className="text-muted-foreground">PhilHealth employer share</div>
                     <div className="mt-1 font-semibold">
                       {formatMoney(agencySummary.philhealthEmployer)}
                     </div>
                   </div>
                   <div className="rounded-lg border p-3">
-                    <div className="text-muted-foreground">Pag-IBIG Employee</div>
+                    <div className="text-muted-foreground">Pag-IBIG employee share</div>
                     <div className="mt-1 font-semibold">
                       {formatMoney(agencySummary.pagibigEmployee)}
                     </div>
                   </div>
                   <div className="rounded-lg border p-3">
-                    <div className="text-muted-foreground">Pag-IBIG Employer</div>
+                    <div className="text-muted-foreground">Pag-IBIG employer share</div>
                     <div className="mt-1 font-semibold">
                       {formatMoney(agencySummary.pagibigEmployer)}
                     </div>
                   </div>
                   <div className="rounded-lg border p-3">
-                    <div className="text-muted-foreground">Withholding Tax</div>
+                    <div className="text-muted-foreground">Withholding tax</div>
                     <div className="mt-1 font-semibold">
                       {formatMoney(agencySummary.withholdingTax)}
                     </div>
@@ -8535,7 +8584,7 @@ export function PayrollWorkspace({
 
           <Card>
             <CardHeader className="pb-3">
-              <CardTitle>Employee Line Details</CardTitle>
+              <CardTitle>Employee earning and deduction details</CardTitle>
               <CardDescription>
                 Click an employee above to inspect the exact earning and deduction
                 lines that were posted into the run. Paid and unpaid leave now
@@ -8694,20 +8743,19 @@ export function PayrollWorkspace({
         <TabsContent value="manual" className="space-y-6">
           <Card>
             <CardHeader className="pb-3">
-              <CardTitle>Manual Payroll</CardTitle>
+              <CardTitle>Replace employee payroll</CardTitle>
               <CardDescription>
-                Save a full employee-period payroll override. Recompute the selected
-                period when you are ready to apply saved overrides to reports.
+                Save a complete employee-period replacement, then recompute the selected period before relying on reports or outputs.
               </CardDescription>
             </CardHeader>
             <CardContent className="space-y-4">
               {!selectedPeriod ? (
                 <div className="rounded-lg border border-dashed p-6 text-sm text-muted-foreground">
-                  Select a payroll period first to open Manual Payroll.
+                  Select a payroll period first to replace an employee payroll.
                 </div>
               ) : sortedPayrollAccountCodeEmployees.length === 0 ? (
                 <div className="rounded-lg border border-dashed p-6 text-sm text-muted-foreground">
-                  No active employees are available for Manual Payroll.
+                  No active employees are available for payroll replacement.
                 </div>
               ) : (
                 <>
@@ -8740,10 +8788,8 @@ export function PayrollWorkspace({
                         />
                       </div>
                     </div>
-                    <div className="rounded-lg border bg-muted/20 p-3 text-sm text-muted-foreground">
-                      Saved overrides are durable and replace this employee during
-                      the next recompute. Editing is available only while the latest
-                      run is Draft or Stale.
+                    <div className="rounded-lg border border-amber-300 bg-amber-50 p-3 text-sm text-amber-950 dark:border-amber-900/60 dark:bg-amber-950/30 dark:text-amber-100">
+                      <strong>Full replacement:</strong> saved values replace this employee during the next recompute. Editing is available only while the latest run is Draft or Stale.
                     </div>
                   </div>
 
@@ -9026,15 +9072,9 @@ export function PayrollWorkspace({
         <TabsContent value="attendanceHold" className="space-y-6">
           <Card>
             <CardHeader className="pb-3">
-              <CardTitle>Attendance Hold</CardTitle>
+              <CardTitle>Held-time decisions</CardTitle>
               <CardDescription>
-                DTR rows on hold for the selected payroll period. Rows are
-                automatically held when biometric flags{" "}
-                <span className="font-medium">ODD_PUNCH_COUNT</span> or{" "}
-                <span className="font-medium">MISSING_OUT</span> are detected.
-                Rows can also be manually held from Attendance details.
-                Held rows contribute 0 Worked, 0 Late, 0 OT, and 0 UT, and are
-                excluded from Present Days.
+                Review daily time record (DTR) rows held because of an odd punch count, a missing clock-out, or a manual hold. Until approved, these rows contribute zero worked, late, overtime, and undertime minutes and are excluded from present days.
               </CardDescription>
             </CardHeader>
             <CardContent className="space-y-4">
@@ -9562,10 +9602,9 @@ export function PayrollWorkspace({
         <TabsContent value="accountCodes" className="space-y-6">
           <Card>
             <CardHeader className="pb-3">
-              <CardTitle>Payroll Account Code</CardTitle>
+              <CardTitle>Add earnings or deductions</CardTitle>
               <CardDescription>
-                Add period-specific income and deduction account-code rows for one
-                employee at a time.
+                Add period-specific account-code rows for one employee. Saving a configured deduction does not by itself establish that the deduction is legally authorized.
               </CardDescription>
             </CardHeader>
             <CardContent className="space-y-4">
@@ -9609,10 +9648,7 @@ export function PayrollWorkspace({
                       </div>
                     </div>
                     <div className="rounded-lg border bg-muted/20 p-3 text-sm text-muted-foreground">
-                      Rows saved here are included the next time the selected
-                      payroll period is computed. Loan, unpaid leave or absence,
-                      and other deduction account types are kept in the Deduction
-                      section.
+                      Rows saved here are included the next time the selected payroll period is computed. Confirm the source, applicable policy, authorization, and amount before saving any deduction.
                     </div>
                   </div>
 
@@ -10517,20 +10553,48 @@ export function PayrollWorkspace({
             <CardHeader className="pb-3">
               <CardTitle>Attendance details & totals</CardTitle>
             <CardDescription>
-              Review one employee at a time for the selected payroll
-                period. Daily rows include punches, schedule, leave, anomalies,
-                DTR status, worked-time overrides, and OT approval before payroll
-                computation.
+              Review one employee at a time for the selected payroll period. Daily rows show punches, schedules, leave, findings, daily time record status, worked-time overrides, and overtime approval before payroll computation.
             </CardDescription>
+            {selectedPeriodKey && attendanceDtrState.status === "ready" && attendanceDtrState.periodId === selectedPeriodKey && attendanceDtrState.phone ? (
+              <PhoneDtrSync
+                key={selectedPeriodKey + attendanceDtrState.phone.revision + ":" + attendanceDtrReloadKey}
+                periodId={selectedPeriodKey}
+                initial={attendanceDtrState.phone}
+                editing={savingDtrStatuses || savingDtrPeriodOverrides || actionState !== null ||
+                  Object.keys(dtrStatusDrafts).length > 0 || dtrWorkedDraftTouched || dtrPeriodOverrideDraftDirty ||
+                  JSON.stringify(dtrOverrideDraft) !== JSON.stringify(createDtrOverrideDraft(selectedDtrEmployee?.totals))}
+                reload={() => {
+                  // Keep the roster and filter selection stable, but prevent a
+                  // new draft starting while the old totals are being replaced.
+                  payrollWorkshopPrefetchVersionRef.current += 1;
+                  setAttendanceDtrState(current => ({...current, status: "loading"}));
+                  invalidatePayrollResourceCache([
+                    `attendance-summary:${selectedPeriodKey}`,
+                    `attendance-rows:${selectedPeriodKey}:`,
+                    `attendance-hold:${selectedPeriodKey}`,
+                  ]);
+                  setAttendanceDtrReloadKey(key => key + 1);
+                }}
+              />
+            ) : (
+              <DisabledPhoneSync reason={
+                !selectedPeriodKey ? "Select a payroll period to sync phone attendance."
+                : attendanceDtrState.periodId !== selectedPeriodKey || attendanceDtrState.status === "loading" || attendanceDtrState.status === "idle"
+                  ? "Loading attendance details..."
+                : attendanceDtrState.status === "error" ? "Phone sync is unavailable until attendance details load."
+                : attendanceDtrState.phoneEnabled ? "This period starts before the phone attendance rollout."
+                : "Phone attendance is disabled. Enable the attendance source integration on the server."
+              } />
+            )}
             </CardHeader>
             <CardContent className="space-y-4">
               {!selectedPeriod ? (
                 <div className="rounded-lg border border-dashed p-6 text-sm text-muted-foreground">
-                  Select a payroll period first to review the semimonthly DTR.
+                  Select a payroll period first to review the semi-monthly daily time record.
                 </div>
               ) : attendanceDtrState.status === "loading" ? (
                 <div className="rounded-lg border border-dashed p-6 text-sm text-muted-foreground">
-                  Loading semimonthly DTR for {selectedPeriod.code}...
+                  Loading the semi-monthly daily time record for {selectedPeriod.code}...
                 </div>
               ) : attendanceDtrState.status === "error" ? (
                 <div className="rounded-lg border border-destructive/40 bg-destructive/5 p-4 text-sm text-destructive">
@@ -10538,7 +10602,7 @@ export function PayrollWorkspace({
                 </div>
               ) : attendanceDtrEmployees.length === 0 ? (
                 <div className="rounded-lg border border-dashed p-6 text-sm text-muted-foreground">
-                  No active semimonthly employees are available for this payroll
+                  No active semi-monthly employees are available for this payroll
                   period.
                 </div>
               ) : (
@@ -10547,7 +10611,7 @@ export function PayrollWorkspace({
                     <div className="grid gap-3 md:grid-cols-[minmax(0,1fr)_260px]">
                       <div>
                         <label className="mb-2 block text-sm font-medium">
-                          Employee DTR
+                          Employee attendance record
                         </label>
                         <EmployeeDtrPicker
                           value={selectedDtrEmployee?.employeeId ?? ""}

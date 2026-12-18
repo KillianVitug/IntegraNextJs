@@ -8,6 +8,7 @@ import type { ScheduleArchiveCommand, ScheduleWeekday, ScheduleWeeklyCommand, Sc
 import { calendarDate, Field, inputClass, ScheduleButton, ScheduleNotice, weekdays } from "./schedule-ui";
 
 type Props = {
+  viewControls?: React.ReactNode;
   workspace: ScheduleWorkspace;
   employeeId?: string;
   busy: boolean;
@@ -18,7 +19,7 @@ type Props = {
   onArchive: (value: Pick<ScheduleArchiveCommand, "employeeId" | "patternId" | "endDate">) => Promise<void>;
 };
 
-export function WeeklyDefaults({ workspace, employeeId, busy, savedRevision, reviewRevision, onDirty, onSave, onArchive }: Props) {
+export function WeeklyDefaults({ viewControls, workspace, employeeId, busy, savedRevision, reviewRevision, onDirty, onSave, onArchive }: Props) {
   const [selected, setSelected] = useState<Set<string>>(new Set(employeeId && workspace.employees.some(employee => employee.id === employeeId) ? [employeeId] : []));
   const [search, setSearch] = useState("");
   const [effectiveFrom, setEffectiveFrom] = useState(workspace.effectiveDate);
@@ -93,6 +94,7 @@ export function WeeklyDefaults({ workspace, employeeId, busy, savedRevision, rev
 
   return <section aria-label="Weekly defaults" className="min-w-0 space-y-4">
     <div><h2 className="text-lg font-semibold">Normal working week</h2><p className="text-sm text-muted-foreground">Select employees. Choose an earlier start to reuse their saved week, or edit weekdays below. Confirmed period schedules retain their reviewed values.</p></div>
+    {viewControls}
     <div className="grid gap-3 rounded-lg border bg-muted/25 p-3 sm:grid-cols-2 lg:grid-cols-4">
       <Field label="Effective from"><input type="date" name="weekly-effective-from" disabled={busy} className={inputClass} value={effectiveFrom} onChange={event => { setEffectiveFrom(event.target.value); onDirty(true); }} /></Field>
       <Field label="Effective through (optional)"><input type="date" name="weekly-effective-through" min={effectiveFrom} disabled={busy} className={inputClass} value={effectiveTo || (reuse && preview?.employees.length && new Set(preview.employees.map(employee => employee.effectiveTo)).size === 1 ? preview.employees[0].effectiveTo ?? "" : "")} onChange={event => { setEffectiveTo(event.target.value); onDirty(true); }} />{reuse && !effectiveTo && <span className="text-xs font-normal text-muted-foreground">{ranges.length > 1 ? "Automatic end dates are listed below for each employee." : "Ends automatically before each employee’s saved week begins."}</span>}</Field>

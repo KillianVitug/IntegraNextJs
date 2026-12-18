@@ -1,11 +1,15 @@
 "use server";
+import { dailyProtection, coversEmployee } from "@/lib/payroll/dailyBranches";
+import { attendanceSourceEnabled } from "@/lib/payroll/attendanceSourceSync";
+import { phoneDtrStatus } from "@/lib/payroll/phoneDtr";
+import { type AttendancePeriodEmployeeRecord, type AttendancePeriodEligibleEmployeeRecord, type AttendancePeriodSourceData, type AttendanceDatabase, collectShiftTableIds, buildShiftTableBreakLookup, mapAttendanceRawRowsToParsedLogs, mapApprovedCorrectionRows, resolveApprovedLeaveFlags, loadAttendancePeriodSourceData } from "@/lib/payroll/attendancePeriodInputs";
 import { calculateGeneratedDtrRows, EMPTY_GENERATED_DTR_EXCEPTION_ROW_SYNC, fetchHolidayRowsForGeneratedDtr, getRequiredHolidayCheckDates, buildHolidayAccountByType, buildHolidayCheckRequirementByDate, buildDtrMetricOverrideByEmployeeDate, applyAttendanceDtrMetricOverride, buildCheckDateAttendanceByDate, buildAttendanceDtrTotals, buildHolidayWorkedRowsForGeneratedDtr, getEffectiveHolidayTypeForDate, buildHolidayOvertimeRowsForGeneratedDtr, buildGeneratedDtrExceptionRows, GENERATED_DTR_OVERRIDE_SOURCES } from "@/lib/payroll/generatedDtrCalculation";
 import type { AttendanceTransaction, GeneratedDtrExceptionRowSyncResult, GeneratedDtrAccountCodeRow, DtrPeriodOverrideValues, GeneratedDtrExceptionRowInsert } from "@/lib/payroll/generatedDtrCalculation";
 import { lockEditableAttendancePeriod, withAttendanceFinancialRefresh } from "@/lib/payroll/attendanceFinancialRefresh";
 import { workTreatments } from "@/db/attendanceWorkbenchSchema";
 import { assertFileAttendanceBatch } from "@/lib/payroll/validation";
-import { loadEffectiveAttendanceRawLogs, loadEffectiveAttendanceCorrections } from "@/lib/payroll/effectiveAttendanceInputs";
-import { attendanceSourceVersion, confirmAttendanceSourceSummaryRefresh, lockAttendancePayrollInput } from "@/lib/payroll/attendanceSourceGuard";
+import { effectiveAttendanceRawPredicate, loadEffectiveAttendanceRawLogs, loadEffectiveAttendanceCorrections } from "@/lib/payroll/effectiveAttendanceInputs";
+import { managerDecisionVersion, attendanceSourceVersion, confirmAttendanceSourceSummaryRefresh, lockAttendancePayrollInput } from "@/lib/payroll/attendanceSourceGuard";
 
 import { revalidatePath } from "next/cache";
 import { createHash } from "crypto";
@@ -23,7 +27,7 @@ import type {
   PayrollExceptionWorkspaceView,
 } from "@/app/(ntg)/payroll/types";
 import { db, type DbClient } from "@/db";
-import { accountCode, adminAuditEvents, attendanceDailySummaries, attendanceDtrCorrections, attendanceDtrHoldApprovals, attendanceImportBatches, attendanceRawLogs, branchCalendarAccountCodeOverrides, employeeAttendanceDayStatusOverrides, employeeAttendanceDayMetricOverrides, employeeAttendanceDayTypeOverrides, employeeAttendancePeriodOverrides, employeePayrollExceptionRows, employeeShiftAssignments, employeeWeeklyShiftPatterns, employees, employeesGeneralInfo, employeesLeaveRecords, employeesSalary, employeesTimekeeping, holidayTypeAccountCodes, leaveTypes, overtimeRules, payrollPeriods, payrollRuns, shiftTableBreaks } from "@/db/schema";
+import { accountCode, adminAuditEvents, attendanceDailySummaries, attendanceDtrCorrections, attendanceDtrHoldApprovals, attendanceImportBatches, attendanceRawLogs, branchCalendarAccountCodeOverrides, employeeAttendanceDayStatusOverrides, employeeAttendanceDayMetricOverrides, employeeAttendanceDayTypeOverrides, employeeAttendancePeriodOverrides, employeePayrollExceptionRows, employeeShiftAssignments, employeeWeeklyShiftPatterns, employees, employeesGeneralInfo, employeesLeaveRecords, employeesSalary, holidayTypeAccountCodes, overtimeRules, payrollPeriods, payrollRuns, shiftTableBreaks } from "@/db/schema";
 import { z } from "zod";
 import {
   and,
@@ -67,18 +71,10 @@ import {
   parseAttendanceBuffer,
   type ParsedAttendanceLog,
 } from "@/lib/payroll/attendance";
-import {
-  buildAttendanceCorrectionSuggestionComputations,
-  buildAttendancePeriodDetailRows,
-  buildAttendanceSummaryComputations,
-  type AttendanceApprovedCorrectionRecord,
-  type AttendanceCorrectionSuggestionComputation,
-  type AttendanceSummaryComputation,
-  type ShiftTableBreakRecord,
-} from "@/lib/payroll/attendanceSync";
+import { buildAttendanceCorrectionSuggestionComputations, buildAttendancePeriodDetailRows, buildAttendanceSummaryComputations, type AttendanceCorrectionSuggestionComputation, type AttendanceSummaryComputation, type ShiftTableBreakRecord } from "@/lib/payroll/attendanceSync";
 import { ensurePayrollFoundationData } from "@/lib/payroll/foundation";
 import { fetchConfirmedHolidayRowsForRange } from "@/lib/holidays";
-import { buildLeaveTypeMapByCode, resolveLeavePayStatus } from "@/lib/payroll/leave";
+
 import { DEFAULT_EMPLOYEE_TYPE } from "@/utils/employeeCode";
 import { applyAttendanceDtrEffectiveStatus, attendanceDtrDayTypeValues, attendanceDtrManualStatusValues, computeAttendanceHoldWorkedMinutes, computeAccumulatedLatePenaltyMinutes, computePayrollTardinessMinutes, getAttendanceDtrDayTypeFromHolidayType, getComputedAttendanceDtrStatus, normalizeAttendanceDtrAnomalyFlags, type AttendanceDtrDayType, type AttendanceDtrManualStatus } from "@/lib/payroll/dtrOverrides";
 import { buildHolidayTypeByDate, type OvertimeHolidayType } from "@/lib/payroll/overtime";
@@ -105,68 +101,7 @@ import {
   type AttendanceDtrCorrectionStatus,
   type AttendanceDtrCorrectionType,
 } from "@/lib/payroll/attendanceCorrections";
-import type {
-  ShiftAssignmentRecord,
-  WeeklyShiftPatternRecord,
-} from "@/lib/payroll/scheduleResolver";
 
-type AttendancePeriodRawLogRow = Pick<
-  typeof attendanceRawLogs.$inferSelect,
-  | "id"
-  | "employeeId"
-  | "employeeNo"
-  | "batchId"
-  | "loggedAt"
-  | "logDate"
-  | "logTime"
-  | "direction"
-  | "sourceLine"
-  | "rawText"
-  | "deviceId"
-  | "siteCode"
-> & {
-  sourceFileName: string;
-};
-
-type AttendancePeriodEmployeeRecord = typeof employees.$inferSelect & {
-  timekeeping: typeof employeesTimekeeping.$inferSelect | null;
-};
-
-type AttendancePeriodEligibleEmployeeRecord = AttendancePeriodEmployeeRecord & {
-  generalInfo: typeof employeesGeneralInfo.$inferSelect | null;
-};
-
-type AttendancePeriodLeaveRecord = Pick<
-  typeof employeesLeaveRecords.$inferSelect,
-  "employeeId" | "leaveStartDate" | "leaveEndDate" | "dateFiled" | "leaveType"
-> & {
-  leaveTypeLookup: typeof leaveTypes.$inferSelect | null;
-};
-
-type AttendancePeriodSourceData = {
-  payrollPeriod: typeof payrollPeriods.$inferSelect;
-  rawLogs: AttendancePeriodRawLogRow[];
-  employeeRecords: AttendancePeriodEmployeeRecord[];
-  departmentByEmployeeId: Map<string, EmployeeDepartmentMetadata>;
-  approvedLeaves: AttendancePeriodLeaveRecord[];
-  shiftAssignments: ShiftAssignmentRecord[];
-  weeklyPatterns: WeeklyShiftPatternRecord[];
-  shiftTableBreaksByShiftTableId: Map<number, ShiftTableBreakRecord[]>;
-  approvedCorrections: Array<typeof attendanceDtrCorrections.$inferSelect>;
-  periodOverrides: Array<typeof employeeAttendancePeriodOverrides.$inferSelect>;
-  dayStatusOverrides: Array<typeof employeeAttendanceDayStatusOverrides.$inferSelect>;
-  dayMetricOverrides: Array<typeof employeeAttendanceDayMetricOverrides.$inferSelect>;
-  dayTypeOverrides: Array<typeof employeeAttendanceDayTypeOverrides.$inferSelect>;
-  holidayRows: Array<{
-    holidayDate: string;
-    holidayDate2: string | null;
-    checkDate1?: string | null;
-    checkDate2?: string | null;
-    requireCheckDate1?: boolean | null;
-    requireCheckDate2?: boolean | null;
-    holidayType: OvertimeHolidayType;
-  }>;
-};
 
 type AttendancePeriodPersistedSummarySourceData = {
   payrollPeriod: typeof payrollPeriods.$inferSelect;
@@ -198,8 +133,6 @@ type AttendancePeriodPersistedSummarySourceData = {
     holidayType: OvertimeHolidayType;
   }>;
 };
-
-type AttendanceDatabase = typeof db | AttendanceTransaction;
 
 async function loadEligibleSemiMonthlyAttendanceEmployees(
   database: AttendanceDatabase,
@@ -272,34 +205,6 @@ function buildAttendanceHash(args: {
     .digest("hex");
 }
 
-function collectShiftTableIds(args: {
-  shiftAssignments: Array<{ shiftTableId: number | null }>;
-  weeklyPatterns: Array<{
-    days: Array<{ shiftTableId: number | null }>;
-  }>;
-}) {
-  return [...new Set(
-    [
-      ...args.shiftAssignments.map((assignment) => assignment.shiftTableId),
-      ...args.weeklyPatterns.flatMap((pattern) =>
-        pattern.days.map((day) => day.shiftTableId)
-      ),
-    ].filter((shiftTableId): shiftTableId is number => typeof shiftTableId === "number" && shiftTableId > 0)
-  )];
-}
-
-function buildShiftTableBreakLookup(breakRows: ShiftTableBreakRecord[]) {
-  const breaksByShiftTableId = new Map<number, ShiftTableBreakRecord[]>();
-
-  for (const breakRow of breakRows) {
-    const current = breaksByShiftTableId.get(breakRow.shiftTableId) ?? [];
-    current.push(breakRow);
-    breaksByShiftTableId.set(breakRow.shiftTableId, current);
-  }
-
-  return breaksByShiftTableId;
-}
-
 function buildEmployeeLookup<T extends { employeeNo: string }>(employeeRecords: T[]) {
   const employeeByNormalizedKey = new Map<string, typeof employeeRecords[number]>();
   const ambiguousNormalizedKeys = new Set<string>();
@@ -334,52 +239,6 @@ function buildBatchNotes(parts: Array<string | null | undefined>) {
     .filter((part): part is string => Boolean(part));
 
   return filtered.length > 0 ? filtered.join(" ") : null;
-}
-
-type AttendanceRawLogComputationRow = Pick<
-  typeof attendanceRawLogs.$inferSelect,
-  | "id"
-  | "employeeId"
-  | "employeeNo"
-  | "batchId"
-  | "loggedAt"
-  | "logDate"
-  | "logTime"
-  | "direction"
-  | "sourceLine"
-  | "rawText"
-  | "deviceId"
-  | "siteCode"
->;
-
-function mapAttendanceRawRowsToParsedLogs(
-  rows: AttendanceRawLogComputationRow[]
-): ParsedAttendanceLog[] {
-  return rows.map((row) => ({
-    rawLogId: row.id > 0 ? row.id : null,
-    employeeNo: row.employeeNo,
-    employeeId: row.employeeId ?? null,
-    batchId: row.batchId,
-    loggedAt: row.loggedAt,
-    logDate: row.logDate,
-    logTime: row.logTime,
-    direction: row.direction,
-    sourceLine: row.sourceLine ?? 0,
-    rawText: row.rawText ?? "",
-    deviceId: row.deviceId ?? null,
-    siteCode: row.siteCode ?? null,
-  }));
-}
-
-function mapApprovedCorrectionRows(
-  rows: Array<typeof attendanceDtrCorrections.$inferSelect>
-): AttendanceApprovedCorrectionRecord[] {
-  return rows.map((row) => ({
-    employeeId: row.employeeId,
-    attendanceDate: row.attendanceDate,
-    correctionType: row.correctionType as AttendanceDtrCorrectionType,
-    payload: row.payload,
-  }));
 }
 
 function buildAttendanceSummaryConflictSet() {
@@ -430,270 +289,6 @@ function buildEmployeeDisplayName(employee: typeof employees.$inferSelect) {
   return `${employee.lastName}, ${employee.firstName}${
     employee.middleName ? ` ${employee.middleName}` : ""
   }`.trim();
-}
-
-async function resolveApprovedLeaveFlags<T extends AttendancePeriodLeaveRecord>(
-  approvedLeaves: T[],
-  database: Parameters<typeof buildLeaveTypeMapByCode>[1] = db
-) {
-  const leaveTypesByCode = await buildLeaveTypeMapByCode(
-    approvedLeaves
-      .filter((leave) => leave.leaveTypeLookup == null)
-      .map((leave) => leave.leaveType),
-    database
-  );
-
-  return approvedLeaves.map((leave) => ({
-    employeeId: leave.employeeId,
-    leaveStartDate: leave.leaveStartDate,
-    leaveEndDate: leave.leaveEndDate,
-    dateFiled: leave.dateFiled,
-    isPaid: resolveLeavePayStatus(leave, leaveTypesByCode).isPaid,
-  }));
-}
-
-
-
-
-
-
-
-
-
-async function loadAttendancePeriodSourceData(
-  database: AttendanceDatabase,
-  payrollPeriodId: string,
-  employeeId?: string,
-  options?: { employeeIds?: string[] }
-): Promise<AttendancePeriodSourceData> {
-  const payrollPeriod = await database.query.payrollPeriods.findFirst({
-    where: eq(payrollPeriods.id, payrollPeriodId),
-  });
-
-  if (!payrollPeriod) {
-    throw new Error("Payroll period not found.");
-  }
-
-  const scopedEmployeeIds = options?.employeeIds
-    ? [...new Set(options.employeeIds)]
-    : undefined;
-  if (scopedEmployeeIds && scopedEmployeeIds.length === 0) {
-    return {
-      payrollPeriod,
-      rawLogs: [],
-      employeeRecords: [],
-      departmentByEmployeeId: new Map(),
-      approvedLeaves: [],
-      shiftAssignments: [],
-      weeklyPatterns: [],
-      shiftTableBreaksByShiftTableId: new Map(),
-      approvedCorrections: [],
-      periodOverrides: [],
-      dayStatusOverrides: [],
-      dayMetricOverrides: [],
-      dayTypeOverrides: [],
-      holidayRows: (await fetchConfirmedHolidayRowsForRange(
-        payrollPeriod.startDate,
-        payrollPeriod.endDate
-      )) as AttendancePeriodSourceData["holidayRows"],
-    };
-  }
-
-  const rawLogs: AttendancePeriodRawLogRow[] = await loadEffectiveAttendanceRawLogs(database, {
-    payrollPeriodId, employeeIds: employeeId ? [employeeId] : scopedEmployeeIds,
-    startDate: payrollPeriod.startDate, endDate: payrollPeriod.endDate,
-    neighborDays: process.env.ATTENDANCE_SOURCE_ENABLED === "true" ? "api" : "none",
-  });
-
-  const rawEmployeeIds: string[] = [
-    ...new Set(
-      rawLogs
-        .map((row) => row.employeeId)
-        .filter((employeeId): employeeId is string => Boolean(employeeId))
-    ),
-  ];
-  if(process.env.ATTENDANCE_WORKBENCH_ENABLED==="true"){
-    const prior=await database.select({employeeId:attendanceDailySummaries.employeeId}).from(attendanceDailySummaries).where(and(gte(attendanceDailySummaries.attendanceDate,payrollPeriod.startDate),lte(attendanceDailySummaries.attendanceDate,payrollPeriod.endDate)));
-    const decided=await database.select({employeeId:workTreatments.employeeId}).from(workTreatments).where(and(eq(workTreatments.periodId,payrollPeriodId),eq(workTreatments.active,true)));
-    for(const row of [...prior,...decided])if(!rawEmployeeIds.includes(row.employeeId)&&(!employeeId||row.employeeId===employeeId)&&(!scopedEmployeeIds||scopedEmployeeIds.includes(row.employeeId)))rawEmployeeIds.push(row.employeeId);
-  }
-  const employeeRecords: AttendancePeriodEmployeeRecord[] =
-    rawEmployeeIds.length === 0
-      ? []
-      : (
-          await database.query.employees.findMany({
-          where: and(
-            inArray(employees.id, rawEmployeeIds),
-            eq(employees.employeeType, DEFAULT_EMPLOYEE_TYPE),
-            isNull(employees.deletedAt),
-          ),
-          with: {
-            generalInfo: true,
-            timekeeping: true,
-          },
-        })
-        ).filter((employee) =>
-          isPayrollEligibleEmploymentStatus(employee.generalInfo?.employmentStatus)
-        );
-  const employeeIds = employeeRecords.map((employee) => employee.id);
-  const departmentByEmployeeId = await loadEmployeeDepartmentMetadataByEmployeeId(
-    employeeIds,
-    database
-  );
-  const approvedLeaves: AttendancePeriodLeaveRecord[] =
-    employeeIds.length === 0
-      ? []
-      : await database.query.employeesLeaveRecords.findMany({
-          where: and(
-            inArray(employeesLeaveRecords.employeeId, employeeIds),
-            eq(employeesLeaveRecords.leaveStatus, "Approved")
-          ),
-          with: {
-            leaveTypeLookup: true,
-          },
-        });
-  const shiftAssignments: ShiftAssignmentRecord[] =
-    employeeIds.length === 0
-      ? []
-      : (
-          await database
-            .select()
-            .from(employeeShiftAssignments)
-            .where(
-              and(
-                inArray(employeeShiftAssignments.employeeId, employeeIds),
-                lte(employeeShiftAssignments.effectiveFrom, payrollPeriod.endDate)
-              )
-            )
-            .orderBy(
-              desc(employeeShiftAssignments.effectiveFrom),
-              desc(employeeShiftAssignments.id)
-            )
-        ).filter(
-          (assignment: typeof employeeShiftAssignments.$inferSelect) =>
-            !assignment.effectiveTo || assignment.effectiveTo >= payrollPeriod.startDate
-        );
-  const weeklyPatterns: WeeklyShiftPatternRecord[] =
-    employeeIds.length === 0
-      ? []
-      : ((
-          await database.query.employeeWeeklyShiftPatterns.findMany({
-            where: and(
-              inArray(employeeWeeklyShiftPatterns.employeeId, employeeIds),
-              lte(employeeWeeklyShiftPatterns.effectiveFrom, payrollPeriod.endDate)
-            ),
-            with: {
-              days: true,
-            },
-          })
-        ) as WeeklyShiftPatternRecord[])
-          .filter(
-            (pattern: WeeklyShiftPatternRecord) =>
-              !pattern.effectiveTo || pattern.effectiveTo >= payrollPeriod.startDate
-          )
-          .sort((left: WeeklyShiftPatternRecord, right: WeeklyShiftPatternRecord) => {
-            const employeeComparison = left.employeeId.localeCompare(right.employeeId);
-            if (employeeComparison !== 0) return employeeComparison;
-            const fromComparison = right.effectiveFrom.localeCompare(left.effectiveFrom);
-            if (fromComparison !== 0) return fromComparison;
-            return right.id - left.id;
-          });
-  const shiftTableIds = collectShiftTableIds({
-    shiftAssignments,
-    weeklyPatterns,
-  });
-  const shiftTableBreakRows: ShiftTableBreakRecord[] =
-    shiftTableIds.length === 0
-      ? []
-      : await database
-          .select()
-          .from(shiftTableBreaks)
-          .where(inArray(shiftTableBreaks.shiftTableId, shiftTableIds))
-          .orderBy(asc(shiftTableBreaks.shiftTableId), asc(shiftTableBreaks.sortOrder));
-  const periodOverrides: Array<typeof employeeAttendancePeriodOverrides.$inferSelect> =
-    employeeIds.length === 0
-      ? []
-      : await database
-          .select()
-          .from(employeeAttendancePeriodOverrides)
-          .where(
-            and(
-              eq(employeeAttendancePeriodOverrides.payrollPeriodId, payrollPeriodId),
-              inArray(employeeAttendancePeriodOverrides.employeeId, employeeIds)
-            )
-          );
-  const dayStatusOverrides: Array<
-    typeof employeeAttendanceDayStatusOverrides.$inferSelect
-  > =
-    employeeIds.length === 0
-      ? []
-      : await database
-          .select()
-          .from(employeeAttendanceDayStatusOverrides)
-          .where(
-            and(
-              eq(employeeAttendanceDayStatusOverrides.payrollPeriodId, payrollPeriodId),
-              inArray(employeeAttendanceDayStatusOverrides.employeeId, employeeIds),
-              gte(employeeAttendanceDayStatusOverrides.attendanceDate, payrollPeriod.startDate),
-              lte(employeeAttendanceDayStatusOverrides.attendanceDate, payrollPeriod.endDate)
-            )
-          );
-  const dayTypeOverrides: Array<
-    typeof employeeAttendanceDayTypeOverrides.$inferSelect
-  > =
-    employeeIds.length === 0
-      ? []
-      : await database
-          .select()
-          .from(employeeAttendanceDayTypeOverrides)
-          .where(
-            and(
-              eq(employeeAttendanceDayTypeOverrides.payrollPeriodId, payrollPeriodId),
-              inArray(employeeAttendanceDayTypeOverrides.employeeId, employeeIds),
-              gte(employeeAttendanceDayTypeOverrides.attendanceDate, payrollPeriod.startDate),
-              lte(employeeAttendanceDayTypeOverrides.attendanceDate, payrollPeriod.endDate)
-            )
-          );
-  const dayMetricOverrides: Array<
-    typeof employeeAttendanceDayMetricOverrides.$inferSelect
-  > =
-    employeeIds.length === 0
-      ? []
-      : await database
-          .select()
-          .from(employeeAttendanceDayMetricOverrides)
-          .where(
-            and(
-              eq(employeeAttendanceDayMetricOverrides.payrollPeriodId, payrollPeriodId),
-              inArray(employeeAttendanceDayMetricOverrides.employeeId, employeeIds),
-              gte(employeeAttendanceDayMetricOverrides.attendanceDate, payrollPeriod.startDate),
-              lte(employeeAttendanceDayMetricOverrides.attendanceDate, payrollPeriod.endDate)
-            )
-          );
-  const approvedCorrections = await loadEffectiveAttendanceCorrections(database, {
-    payrollPeriodId, employeeIds, startDate: payrollPeriod.startDate, endDate: payrollPeriod.endDate,
-  });
-  const holidayRows = await fetchConfirmedHolidayRowsForRange(
-    payrollPeriod.startDate,
-    payrollPeriod.endDate
-  );
-
-  return {
-    payrollPeriod,
-    rawLogs,
-    employeeRecords,
-    departmentByEmployeeId,
-    approvedLeaves,
-    shiftAssignments,
-    weeklyPatterns,
-    shiftTableBreaksByShiftTableId: buildShiftTableBreakLookup(shiftTableBreakRows),
-    approvedCorrections,
-    periodOverrides,
-    dayStatusOverrides,
-    dayMetricOverrides,
-    dayTypeOverrides,
-    holidayRows: holidayRows as AttendancePeriodSourceData["holidayRows"],
-  };
 }
 
 async function loadAttendancePeriodPersistedSummarySourceData(
@@ -973,10 +568,12 @@ async function markPayrollPeriodRunsStale(args: {
   payrollPeriodCode: string;
   actorUserId: string;
   notes?: string;
+  employeeIds?: string[];
 }) {
-  await lockEditableAttendancePeriod(args.tx, args.payrollPeriodId);
-  const affectedRuns = await args.tx
+  await lockEditableAttendancePeriod(args.tx, args.payrollPeriodId,args.employeeIds);
+  const periodRuns = await args.tx
     .select({
+      snapshot: payrollRuns.inputSnapshot,
       id: payrollRuns.id,
       status: payrollRuns.status,
     })
@@ -984,6 +581,7 @@ async function markPayrollPeriodRunsStale(args: {
     .where(and(eq(payrollRuns.payrollPeriodId, args.payrollPeriodId),sql`coalesce(${payrollRuns.inputSnapshot}->>'payrollGroup','Legacy') <> 'Monthly'`))
     .orderBy(desc(payrollRuns.createdAt));
 
+  const affectedRuns=periodRuns.filter(r=>!args.employeeIds || args.employeeIds.some(id=>coversEmployee(r.snapshot,id)));
   const blockingRun = affectedRuns.find(
     (run: { status: string }) => run.status === "Approved" || run.status === "Posted"
   );
@@ -3567,6 +3165,7 @@ async function refreshAttendancePeriodSummariesForScope(args: {
 }) {
   const result=await withAttendanceFinancialRefresh(db,args.payrollPeriodId,async tx=>{
   if (args.employeeIds) await assertManagerDtrPayrollPeriodCanChange(args.payrollPeriodId, tx);
+  const protectedIds=(await dailyProtection(tx,args.payrollPeriodId,["Approved","Posted"])).ids;
   const sourceVersion = await attendanceSourceVersion(args.payrollPeriodId,tx);
   const sourceData = await loadAttendancePeriodSourceData(
     tx,
@@ -3574,8 +3173,11 @@ async function refreshAttendancePeriodSummariesForScope(args: {
     undefined,
     args.employeeIds ? { employeeIds: args.employeeIds } : undefined
   );
+  sourceData.employeeRecords=sourceData.employeeRecords.filter(e=>!protectedIds.has(e.id));
+  sourceData.rawLogs=sourceData.rawLogs.filter(row=>!protectedIds.has(row.employeeId??""));
 
-  if (process.env.ATTENDANCE_WORKBENCH_ENABLED!=="true" && (sourceData.rawLogs.length === 0 || sourceData.employeeRecords.length === 0)) {
+  const includeDecisions = process.env.ATTENDANCE_WORKBENCH_ENABLED==="true" || !!await managerDecisionVersion(args.payrollPeriodId,tx);
+  if (!includeDecisions && (sourceData.rawLogs.length === 0 || sourceData.employeeRecords.length === 0)) {
     throw new Error(
       "No matched attendance logs are available yet for the selected payroll period."
     );
@@ -3584,7 +3186,7 @@ async function refreshAttendancePeriodSummariesForScope(args: {
   const matchedEmployeeIds = sourceData.employeeRecords.map((employee) => employee.id);
   const resolvedApprovedLeaves = await resolveApprovedLeaveFlags(sourceData.approvedLeaves,tx);
   const sourceParsedLogs = mapAttendanceRawRowsToParsedLogs(sourceData.rawLogs);
-  const decisions=process.env.ATTENDANCE_WORKBENCH_ENABLED==="true"?await tx.select().from(workTreatments).where(and(eq(workTreatments.periodId,args.payrollPeriodId),eq(workTreatments.active,true))):[];
+  const decisions=includeDecisions?await tx.select().from(workTreatments).where(and(eq(workTreatments.periodId,args.payrollPeriodId),eq(workTreatments.active,true))):[];
   const decidedDays=new Set(decisions.filter(d=>(d.payload as {kind?:string})?.kind==="AdminDecision").map(d=>`${d.employeeId}|${d.day}`));
   const correctionSuggestions = buildAttendanceCorrectionSuggestionComputations({
     employees: sourceData.employeeRecords.map((employee) => ({
@@ -3606,6 +3208,7 @@ async function refreshAttendancePeriodSummariesForScope(args: {
   const summaryRefreshResult = await (async () => {
     await confirmAttendanceSourceSummaryRefresh(tx, args.payrollPeriodId, sourceVersion, false);
     const staleRunCount = await markPayrollPeriodRunsStale({
+      employeeIds: matchedEmployeeIds,
       tx,
       payrollPeriodId: sourceData.payrollPeriod.id,
       payrollPeriodCode: sourceData.payrollPeriod.code,
@@ -3740,7 +3343,7 @@ async function refreshAttendancePeriodSummariesForScope(args: {
     clearedManualHoldOverrideCount:
       summaryRefreshResult.clearedManualHoldOverrideCount,
   };
-  });
+  },true);
   for(const path of args.revalidatePaths)revalidatePath(path);
   return result;
 }
@@ -4177,8 +3780,11 @@ export async function getAttendancePeriodBundleAction(
 ): Promise<{
   summary: AttendanceDtrSummaryView;
   heldRows: AttendanceDtrHeldRowsView;
+  phone: Awaited<ReturnType<typeof phoneDtrStatus>>;
+  phoneEnabled: boolean;
 }> {
   await requireAdminActor();
+  const phone = await phoneDtrStatus(payrollPeriodId);
   const [sourceData, heldRows] = await Promise.all([
     loadAttendancePeriodPersistedSummarySourceData(db, payrollPeriodId),
     loadAttendanceDtrHeldRows(payrollPeriodId),
@@ -4192,6 +3798,8 @@ export async function getAttendancePeriodBundleAction(
       employees: employeesForView.map(toAttendanceDtrSummary),
     },
     heldRows,
+    phone,
+    phoneEnabled: attendanceSourceEnabled(),
   };
 }
 
@@ -5367,6 +4975,7 @@ export async function reviewAttendanceDtrCorrectionsAction(input: unknown) {
       throw new Error("No DTR correction suggestions were found.");
     }
 
+    await lockEditableAttendancePeriod(tx,parsed.payrollPeriodId,correctionRows.map(row=>row.employeeId));
     const reviewedAt = new Date();
     await tx
       .update(attendanceDtrCorrections)
@@ -5425,6 +5034,7 @@ export async function reviewAttendanceDtrCorrectionsAction(input: unknown) {
       summaryCount = summaryComputations.length;
 
       staleRunCount = await markPayrollPeriodRunsStale({
+      employeeIds: affectedEmployeeIds,
         tx,
         payrollPeriodId: payrollPeriod.id,
         payrollPeriodCode: payrollPeriod.code,
@@ -5599,6 +5209,7 @@ export async function saveAttendanceDtrPeriodOverrideAction(input: unknown) {
   const result = await db.transaction(async (tx) => {
     await lockAttendancePayrollInput(tx);
     const staleRunCount = await markPayrollPeriodRunsStale({
+      employeeIds: [parsed.employeeId],
       tx,
       payrollPeriodId: payrollPeriod.id,
       payrollPeriodCode: payrollPeriod.code,
@@ -5733,6 +5344,7 @@ export async function saveAttendanceDtrPeriodOverridesWithAccountCodesAction(
   const result = await db.transaction(async (tx) => {
     await lockAttendancePayrollInput(tx);
     const staleRunCount = await markPayrollPeriodRunsStale({
+      employeeIds: [parsed.employeeId],
       tx,
       payrollPeriodId: payrollPeriod.id,
       payrollPeriodCode: payrollPeriod.code,
@@ -6357,6 +5969,7 @@ export async function saveAttendanceDtrDayOverridesAction(input: unknown) {
   const result = await db.transaction(async (tx) => {
     await lockAttendancePayrollInput(tx);
     const staleRunCount = await markPayrollPeriodRunsStale({
+      employeeIds: [parsed.employeeId],
       tx,
       payrollPeriodId: payrollPeriod.id,
       payrollPeriodCode: payrollPeriod.code,
@@ -6736,7 +6349,7 @@ async function loadAttendanceDtrHeldRows(
           eq(attendanceImportBatches.payrollPeriodId, periodId),
           isNotNull(attendanceRawLogs.employeeId),
           inArray(attendanceRawLogs.employeeId, allEmployeeIds),
-          process.env.ATTENDANCE_WORKBENCH_ENABLED === "true" ? sql`not exists(select 1 from attendance_work_exclusions x where x.raw_log_id=${attendanceRawLogs.id} and x.active)` : undefined,
+          effectiveAttendanceRawPredicate(),
           gte(attendanceRawLogs.logDate, period.startDate),
           lte(attendanceRawLogs.logDate, period.endDate)
         )

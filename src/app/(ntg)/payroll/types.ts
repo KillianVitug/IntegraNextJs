@@ -332,6 +332,8 @@ export type PayrollRunHeaderView = {
   shortfallPolicy?: string;
   runType?: string;
   payrollGroup?: "Daily"|"Monthly"|"Legacy";
+  branchIds?: number[];
+  branchLabel?: string;
   earningMonth?:string;
   id: string;
   status: string;

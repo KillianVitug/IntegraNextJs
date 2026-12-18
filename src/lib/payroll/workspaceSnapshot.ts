@@ -1,3 +1,4 @@
+import { savedBranches, branchLabel } from "./dailyBranches";
 import { runPayrollGroup, type PayrollGroup } from "./payrollGroupModel";
 import { selectWorkspaceRun } from "./navigation";
 import { db } from "@/db";
@@ -130,6 +131,8 @@ export function serializePayrollRunForWorkspace(
     shortfallPolicy: typeof run.inputSnapshot?.shortfallPolicy === "string" ? run.inputSnapshot.shortfallPolicy : undefined,
     runType: run.runType,
     payrollGroup:runPayrollGroup(run.inputSnapshot),
+    branchIds:savedBranches(run.inputSnapshot)?.ids,
+    branchLabel:branchLabel(run.inputSnapshot),
     earningMonth:typeof run.inputSnapshot?.earningMonth==="string"?run.inputSnapshot.earningMonth:undefined,
     notes: run.notes,
     computedAt: toIsoString(run.computedAt),
@@ -365,6 +368,11 @@ export async function loadPayrollWorkspaceSnapshot(args: {
         selectedRunRecord.employees.map((employee) => employee.employeeId)
       )
     : undefined;
+  const scope=savedBranches(selectedRunRecord?.inputSnapshot);
+  if(scope && selectedRunDepartmentByEmployeeId) for(const [employeeId,id] of Object.entries(scope.assignments)){
+    const branch=scope.branches.find(b=>b.id===id);
+    selectedRunDepartmentByEmployeeId.set(employeeId,{departmentId:id||null,departmentName:branch?.name??null,departmentCode:branch?.code??null});
+  }
   const lineEmployeeId =
     args.lineEmployeeId ?? selectedRunRecord?.employees[0]?.employeeId ?? null;
 

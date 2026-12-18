@@ -3267,7 +3267,7 @@ export const payrollRuns = pgTable(
       .where(sql`${table.idempotencyKey} is not null`),
     uniqueIndex("uq_payroll_run_posted_regular_period")
       .on(table.payrollPeriodId, sql`coalesce(${table.inputSnapshot}->>'payrollGroup','Legacy')`)
-      .where(sql`${table.runType} = 'Regular' and ${table.status} = 'Posted'`),
+      .where(sql`${table.runType} = 'Regular' and ${table.status} = 'Posted' and not (coalesce(${table.inputSnapshot}->>'payrollGroup','Legacy')='Daily' and ${table.inputSnapshot} ? 'branchScope')`),
   ]
 );
 
@@ -3821,9 +3821,8 @@ export const loanPayments = pgTable(
   ]
 );
 
-export const authAccounts = pgTable(
-  "auth_accounts",
-  {
+export function baseAccountColumns() {
+  return {
     id: uuid("id").defaultRandom().primaryKey(),
     employeeId: uuid("employee_id")
       .notNull()
@@ -3839,6 +3838,14 @@ export const authAccounts = pgTable(
       .notNull()
       .defaultNow()
       .$onUpdate(() => new Date()),
+  };
+}
+
+export const authAccounts = pgTable(
+  "auth_accounts",
+  {
+    ...baseAccountColumns(),
+    canManageDtrCorrections: boolean("can_manage_dtr_corrections").notNull().default(false),
   },
   (table) => [
     index("idx_auth_accounts_status").on(table.status),

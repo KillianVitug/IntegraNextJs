@@ -1,3 +1,4 @@
+import { hasDtrAccessColumn } from "@/lib/auth/dtrAccessSchema";
 import { cache } from "react";
 import { cookies, headers } from "next/headers";
 import { redirect } from "next/navigation";
@@ -682,6 +683,7 @@ export async function findAuthAccountByEmail(
   database: DbClient = db,
 ) {
   return database.query.authAccounts.findFirst({
+    columns: { canManageDtrCorrections: false },
     where: eq(authAccounts.email, normalizeEmail(email)),
   });
 }
@@ -811,6 +813,7 @@ export async function completePasswordSetup(args: {
       for update
     `);
     const account = await tx.query.authAccounts.findFirst({
+      columns: { canManageDtrCorrections: false },
       where: eq(authAccounts.id, candidate.id),
     });
     if (!account || account.status === "Disabled" || account.status === "Locked") {
@@ -1006,6 +1009,7 @@ export async function listAdminInvites() {
 }
 
 export async function listAccountAccessRows(options?: {
+  database?: DbClient;
   page?: number;
   pageSize?: number;
   search?: string;
@@ -1027,12 +1031,13 @@ export async function listAccountAccessRows(options?: {
     if (searchFilter) filters.push(searchFilter);
   }
 
-  const baseFrom = db
+  const database = options?.database ?? db;
+  const baseFrom = database
     .select({ accountId: authAccounts.id })
     .from(authAccounts)
     .innerJoin(employees, eq(authAccounts.employeeId, employees.id));
-  const [countRows, accountIdRows] = await Promise.all([
-    db
+  const [countRows, accountIdRows, dtrAccessAvailable] = await Promise.all([
+    database
       .select({ count: sql<number>`count(*)` })
       .from(authAccounts)
       .innerJoin(employees, eq(authAccounts.employeeId, employees.id))
@@ -1042,14 +1047,15 @@ export async function listAccountAccessRows(options?: {
       .orderBy(desc(authAccounts.createdAt), desc(authAccounts.id))
       .limit(pageSize)
       .offset((page - 1) * pageSize),
+    hasDtrAccessColumn(database),
   ]);
   const accountIds = accountIdRows.map((row) => row.accountId);
   const total = Number(countRows[0]?.count ?? 0);
   if (accountIds.length === 0) {
-    return { data: [], total, page, pageSize };
+    return { data: [], total, page, pageSize, dtrAccessAvailable };
   }
 
-  const rows = await db
+  const rows = await database
     .select({
       accountId: authAccounts.id,
       employeeId: employees.id,
@@ -1065,6 +1071,7 @@ export async function listAccountAccessRows(options?: {
       createdAt: authAccounts.createdAt,
       groupKey: authPermissionGroups.key,
       groupName: authPermissionGroups.name,
+      canManageDtrCorrections: dtrAccessAvailable ? authAccounts.canManageDtrCorrections : sql<boolean>`false`,
       managerDepartmentId: authManagerDepartments.departmentId,
       managerDepartmentName: department.name,
       managerDepartmentCode: department.code,
@@ -1105,6 +1112,7 @@ export async function listAccountAccessRows(options?: {
       createdAt: Date;
       groupKeys: AuthGroupKey[];
       groupNames: string[];
+      canManageDtrCorrections: boolean;
       managerDepartmentIds: number[];
       managerDepartmentNames: string[];
     }
@@ -1128,6 +1136,7 @@ export async function listAccountAccessRows(options?: {
         createdAt: row.createdAt,
         groupKeys: [],
         groupNames: [],
+        canManageDtrCorrections: row.canManageDtrCorrections,
         managerDepartmentIds: [],
         managerDepartmentNames: [],
       };
@@ -1172,7 +1181,7 @@ export async function listAccountAccessRows(options?: {
     (left, right) =>
       accountIds.indexOf(left.accountId) - accountIds.indexOf(right.accountId),
   );
-  return { data, total, page, pageSize };
+  return { data, total, page, pageSize, dtrAccessAvailable };
 }
 
 export async function listAdminAccounts() {
